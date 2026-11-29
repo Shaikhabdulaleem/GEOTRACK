@@ -27,6 +27,7 @@ export interface AymakanClientDefinition {
   id: string;
   code: string;
   name: string;
+  processing_mode?: 'immediate' | 'validation_gated';
 }
 
 export interface AymakanClientImportTotal {
@@ -92,9 +93,13 @@ export function firstCompleteAymakanMonthDate(firstObservedDate: string): string
   return date.toISOString().slice(0, 10);
 }
 
-export function getAymakanReceivingDates(snapshot: AymakanShipmentSnapshot, group: AymakanImportGroup): string[] {
+export function getAymakanReceivingDates(
+  snapshot: AymakanShipmentSnapshot,
+  group: AymakanImportGroup,
+  clients?: AymakanClientDefinition[],
+): string[] {
   return [...new Set(snapshot.shipments
-    .filter(shipment => getAymakanImportGroup(shipment.customer) === group)
+    .filter(shipment => getAymakanImportGroup(shipment.customer, clients) === group)
     .map(shipment => shipment.receiving_date)
     .filter((date): date is string => Boolean(date)))]
     .sort();
@@ -127,7 +132,21 @@ function canonicalClientCode(code: string): string {
   return code.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_');
 }
 
-export function getAymakanImportGroup(customer: string): AymakanImportGroup | null {
+function isClientValidationGated(client: AymakanClientDefinition): boolean {
+  if (client.processing_mode) return client.processing_mode === 'validation_gated';
+  return VALIDATION_GATED_CLIENTS.has(canonicalClientCode(client.code));
+}
+
+export function getAymakanImportGroup(
+  customer: string,
+  clients?: AymakanClientDefinition[],
+): AymakanImportGroup | null {
+  if (clients && clients.length > 0) {
+    const matched = buildClientLookup(clients).get(normalize(customer));
+    if (matched) {
+      return isClientValidationGated(matched) ? 'validation' : 'receiving';
+    }
+  }
   const code = CUSTOMER_ALIASES[normalize(customer)];
   if (!code) return null;
   return VALIDATION_GATED_CLIENTS.has(code) ? 'validation' : 'receiving';
@@ -329,6 +348,7 @@ function buildClientLookup(clients: AymakanClientDefinition[]): Map<string, Ayma
   });
 
   Object.entries(CUSTOMER_ALIASES).forEach(([alias, code]) => {
+    if (lookup.has(alias)) return;
     const client = clients.find(item => canonicalClientCode(item.code) === code);
     if (client) lookup.set(alias, client);
   });
@@ -380,8 +400,7 @@ export function aggregateAymakanSnapshot(
 
     const total = totals.get(client.id);
     if (!total) return;
-    const clientCode = canonicalClientCode(client.code);
-    const validationGated = VALIDATION_GATED_CLIENTS.has(clientCode);
+    const validationGated = isClientValidationGated(client);
     const isWaitingValidation = normalize(shipment.status) === normalize(AYMAKAN_WAITING_VALIDATION_STATUS);
     const received = selectedWorkDate && shipment.receiving_date !== undefined
       ? shipment.receiving_date === selectedWorkDate
@@ -545,7 +564,7 @@ export function aggregateAymakanTurnaroundMetrics(
     seen.add(tracking);
     const client = lookup.get(normalize(shipment.customer));
     if (!client) return;
-    const validationGated = VALIDATION_GATED_CLIENTS.has(canonicalClientCode(client.code));
+    const validationGated = isClientValidationGated(client);
     const startDate = validationGated ? shipment.validation_date : shipment.receiving_date;
     const start = validationGated ? shipment.validation_at_ms : shipment.receiving_at_ms;
     const handover = shipment.lmd_handover_at_ms;

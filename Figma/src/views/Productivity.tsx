@@ -1064,7 +1064,7 @@ function DailyEntry({ workspace, today, workDate, setWorkDate, saving, onSave, o
 
     const nextClients: Record<string, MailroomDailyClientInput> = {};
     activeClients.forEach(client => {
-      const clientGroup = getAymakanImportGroup(client.code) ?? getAymakanImportGroup(client.name);
+      const clientGroup = client.processing_mode === 'validation_gated' ? 'validation' : 'receiving';
       const stagedClient = clientGroup === 'validation'
         ? stagedValidationDay?.clients.find(item => item.client_id === client.id)
         : clientGroup === 'receiving'
@@ -1261,15 +1261,19 @@ function DailyEntry({ workspace, today, workDate, setWorkDate, saving, onSave, o
         work_date: workDate,
         shipments: snapshots.flatMap(item => item.shipments),
       };
-      if (!snapshot.shipments.some(shipment => getAymakanImportGroup(shipment.customer) === group)) {
+      const groupClientIds = new Set(
+        activeClients
+          .filter(client => (group === 'validation' ? client.processing_mode === 'validation_gated' : client.processing_mode === 'immediate'))
+          .map(client => client.id),
+      );
+      if (!snapshot.shipments.some(shipment => getAymakanImportGroup(shipment.customer, activeClients) === group)) {
         throw new Error(group === 'receiving'
-          ? 'This export has no Barq, ELM, or Elm - Express shipments.'
-          : 'This export has no Urpay, Neoleap, or Al Mawarid shipments.');
+          ? 'This export has no immediate-processing client shipments.'
+          : 'This export has no validation-gated client shipments.');
       }
-      const groupSnapshot = { ...snapshot, shipments: snapshot.shipments.filter(shipment => getAymakanImportGroup(shipment.customer) === group) };
+      const groupSnapshot = { ...snapshot, shipments: snapshot.shipments.filter(shipment => getAymakanImportGroup(shipment.customer, activeClients) === group) };
       const result = aggregateAymakanSnapshot(groupSnapshot, activeClients, workDate);
-      const groupCodes = group === 'receiving' ? new Set(['BARQ', 'ELM']) : new Set(['NEOLEAP', 'URPAY', 'AL_MAWARID']);
-      const scopedResult = { ...result, clients: result.clients.filter(client => groupCodes.has(client.client_code)) };
+      const scopedResult = { ...result, clients: result.clients.filter(client => groupClientIds.has(client.client_id)) };
       let stagedDays: MailroomDailyInput[] = [];
       if (group === 'validation') {
         const observedDates = groupSnapshot.shipments
@@ -1281,18 +1285,17 @@ function DailyEntry({ workspace, today, workDate, setWorkDate, saving, onSave, o
         if (!firstObservedDate || !lastObservedDate) throw new Error('This validation export has no Receiving or Validation dates.');
         const firstImportDate = firstCompleteAymakanMonthDate(firstObservedDate);
         if (firstImportDate > lastObservedDate) throw new Error('This validation export does not contain one complete calendar month.');
-        const validationCodes = new Set(['NEOLEAP', 'URPAY', 'AL_MAWARID']);
         const lastImportDate = workDate.slice(0, 7) === lastObservedDate.slice(0, 7) && workDate > lastObservedDate ? workDate : lastObservedDate;
         const importDates = dateRange(firstImportDate, lastImportDate);
         const importWorkspace = await onLoadRange(firstImportDate, lastImportDate);
         if (!importWorkspace) throw new Error('Mailroom productivity is not initialized for this organization.');
         const importResults = importDates.map(date => aggregateAymakanSnapshot(groupSnapshot, activeClients, date, firstImportDate));
-        const importJntTotal = importResults.reduce((sum, day) => sum + day.clients.reduce((daySum, client) => daySum + (validationCodes.has(client.client_code) ? client.jnt_units : 0), 0), 0);
+        const importJntTotal = importResults.reduce((sum, day) => sum + day.clients.reduce((daySum, client) => daySum + (groupClientIds.has(client.client_id) ? client.jnt_units : 0), 0), 0);
         if (importJntTotal > 0 && !jntPartner) throw new Error('Add an active JNT DSP partner in Setup before importing this monthly export.');
 
         const importInputs = importDates.map((date, index) => {
           const dayResult = importResults[index];
-          const validationByClient = new Map(dayResult.clients.filter(client => validationCodes.has(client.client_code)).map(client => [client.client_id, client]));
+          const validationByClient = new Map(dayResult.clients.filter(client => groupClientIds.has(client.client_id)).map(client => [client.client_id, client]));
           const entry = importWorkspace.dailyEntries.find(item => item.work_date === date);
           const existingNote = entry?.notes?.trim() ?? '';
           const auditNote = `Aymakan validation monthly import ${date.slice(0, 7)}`;
@@ -1352,19 +1355,18 @@ function DailyEntry({ workspace, today, workDate, setWorkDate, saving, onSave, o
         });
         stagedDays = importInputs;
       } else {
-        const receivingDates = getAymakanReceivingDates(groupSnapshot, 'receiving');
+        const receivingDates = getAymakanReceivingDates(groupSnapshot, 'receiving', activeClients);
         const firstReceivingDate = receivingDates[0];
         const lastReceivingDate = receivingDates.at(-1);
-        if (!firstReceivingDate || !lastReceivingDate) throw new Error('This Barq/ELM export has no Receiving dates.');
+        if (!firstReceivingDate || !lastReceivingDate) throw new Error('This receiving export has no Receiving dates.');
         const importWorkspace = await onLoadRange(firstReceivingDate, lastReceivingDate);
         if (!importWorkspace) throw new Error('Mailroom productivity is not initialized for this organization.');
-        const receivingCodes = new Set(['BARQ', 'ELM']);
         const receivingResults = receivingDates.map(date => aggregateAymakanSnapshot(groupSnapshot, activeClients, date));
-        const receivingJntTotal = receivingResults.reduce((sum, day) => sum + day.clients.reduce((daySum, client) => daySum + (receivingCodes.has(client.client_code) ? client.jnt_units : 0), 0), 0);
-        if (receivingJntTotal > 0 && !jntPartner) throw new Error('Add an active JNT DSP partner in Setup before importing this Barq/ELM export.');
+        const receivingJntTotal = receivingResults.reduce((sum, day) => sum + day.clients.reduce((daySum, client) => daySum + (groupClientIds.has(client.client_id) ? client.jnt_units : 0), 0), 0);
+        if (receivingJntTotal > 0 && !jntPartner) throw new Error('Add an active JNT DSP partner in Setup before importing this receiving export.');
 
         stagedDays = receivingDates.map((date, index) => {
-          const receivingByClient = new Map(receivingResults[index].clients.filter(client => receivingCodes.has(client.client_code)).map(client => [client.client_id, client]));
+          const receivingByClient = new Map(receivingResults[index].clients.filter(client => groupClientIds.has(client.client_id)).map(client => [client.client_id, client]));
           const entry = importWorkspace.dailyEntries.find(item => item.work_date === date);
           const existingNote = entry?.notes?.trim() ?? '';
           const auditNote = `Aymakan Barq/ELM receiving import ${date}`;
@@ -1463,7 +1465,7 @@ function DailyEntry({ workspace, today, workDate, setWorkDate, saving, onSave, o
       const mergedByDate = new Map<string, MailroomDailyInput>();
       (['validation', 'receiving'] as AymakanImportGroup[]).forEach(group => {
         const groupClientIds = new Set(activeClients
-          .filter(client => getAymakanImportGroup(client.code) === group || getAymakanImportGroup(client.name) === group)
+          .filter(client => (group === 'validation' ? client.processing_mode === 'validation_gated' : client.processing_mode === 'immediate'))
           .map(client => client.id));
         (pendingImportDays[group] ?? []).forEach(day => {
           const current = mergedByDate.get(day.workDate);

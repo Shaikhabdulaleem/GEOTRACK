@@ -380,3 +380,36 @@ test('keeps next-morning Day output on the prior operational date and assigns mi
   assert.equal(metrics.reduce((sum, row) => sum + row.shipment_count, 0),
     totals.clients.reduce((sum, row) => sum + row.processed_units, 0));
 });
+
+test('prefers explicit active client over hardcoded alias and supports future dynamic clients', () => {
+  const customClients = [
+    ...clients.map(client => ({
+      ...client,
+      processing_mode: (['NEOLEAP', 'URPAY', 'AL_MAWARID'].includes(client.code) ? 'validation_gated' : 'immediate') as 'immediate' | 'validation_gated',
+    })),
+    { id: 'elm_exp_1', code: 'ELM_EXPRESS_1', name: 'Elm - Express', processing_mode: 'immediate' as const },
+    { id: 'tamara', code: 'TAMARA', name: 'Tamara', processing_mode: 'immediate' as const },
+    { id: 'tabby', code: 'TABBY_KSA', name: 'Tabby KSA', processing_mode: 'validation_gated' as const },
+  ];
+
+  const snapshot = parseAymakanCsv([
+    'Tracking,Customer,Receiving Date,Validation Date,Status,3PL Provider',
+    'EX-1,Elm - Express,2026-11-29 15:40:48,,Pending,',
+    'TM-1,Tamara,2026-11-29 15:41:00,,Delivered,JNT',
+    'TB-1,Tabby KSA,2026-11-29 10:00:00,,Received - Waiting Address Validation,',
+    'TB-2,Tabby KSA,2026-11-28 10:00:00,2026-11-29 12:00:00,Delivered,',
+  ].join('\n'));
+
+  assert.equal(getAymakanImportGroup('Elm - Express', customClients), 'receiving');
+  assert.equal(getAymakanImportGroup('Tamara', customClients), 'receiving');
+  assert.equal(getAymakanImportGroup('Tabby KSA', customClients), 'validation');
+  assert.deepEqual(getAymakanReceivingDates(snapshot, 'receiving', customClients), ['2026-11-29']);
+
+  const result = aggregateAymakanSnapshot(snapshot, customClients, '2026-11-29');
+  const byId = Object.fromEntries(result.clients.map(row => [row.client_id, row]));
+
+  assert.equal(byId.elm.received_units, 0);
+  assert.deepEqual([byId.elm_exp_1.received_units, byId.elm_exp_1.processed_units], [1, 1]);
+  assert.deepEqual([byId.tamara.received_units, byId.tamara.processed_units, byId.tamara.jnt_units], [1, 1, 1]);
+  assert.deepEqual([byId.tabby.received_units, byId.tabby.processed_units], [1, 1]);
+});
