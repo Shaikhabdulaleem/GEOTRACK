@@ -421,3 +421,43 @@ test('database migration provides update_employee_transfer RPC function', async 
   assert.match(migrationSql, /create or replace function public\.update_employee_transfer/);
   assert.match(migrationSql, /grant execute on function public\.update_employee_transfer/);
 });
+
+test('Mailroom transferred workforce surfaces approved overtime from overtime_records when transfer overtime_minutes is zero', async () => {
+  const [{ getEffectiveApprovedOvertimeMinutes }, prodServiceCode] = await Promise.all([
+    import('../src/lib/employee-status.ts'),
+    read('src/services/productivity.service.ts'),
+  ]);
+
+  const approved = getEffectiveApprovedOvertimeMinutes(
+    'emp-fc-1',
+    '2026-11-28',
+    [
+      {
+        id: 'att-1',
+        organization_id: 'org-1',
+        employee_id: 'emp-fc-1',
+        attendance_date: '2026-11-28',
+        worked_minutes: 600,
+        overtime_minutes: 120,
+        approval_status: 'approved',
+      } as never,
+    ],
+    [
+      {
+        id: 'ot-1',
+        organization_id: 'org-1',
+        employee_id: 'emp-fc-1',
+        attendance_record_id: 'att-1',
+        requested_minutes: 120,
+        approved_minutes: 120,
+        status: 'approved',
+      } as never,
+    ],
+  );
+  assert.equal(approved.status, 'approved');
+  assert.equal(approved.approvedMinutes, 120);
+
+  assert.match(prodServiceCode, /getTransferOvertimeMinutes/);
+  assert.match(prodServiceCode, /const otM = getTransferOvertimeMinutes\(t, duration\) \* share/);
+  assert.match(prodServiceCode, /const otMin = getTransferOvertimeMinutes\(t, rawNetMin\) \* totalShare/);
+});

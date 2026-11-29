@@ -629,6 +629,21 @@ export function buildMailroomOperationalModel(
       return total + Math.max(approvedHours, offDayHours) * share;
     }, 0);
 
+  const getTransferOvertimeMinutes = (transfer: EmployeeTransferItem, rawNetMin: number): number => {
+    if ((transfer.overtime_minutes || 0) > 0) {
+      return Math.min(rawNetMin, transfer.overtime_minutes || 0);
+    }
+    const { approvedMinutes, status } = getEffectiveApprovedOvertimeMinutes(
+      transfer.employee_id,
+      transfer.transfer_date,
+      workspace.attendance,
+      workspace.overtimeRecords ?? [],
+    );
+    const offDayOtMin = Math.round(getOffDayOtHours(transfer.employee_id, transfer.transfer_date) * 60);
+    const approvedOtMin = status === 'approved' ? approvedMinutes : 0;
+    return Math.min(rawNetMin, Math.max(approvedOtMin, offDayOtMin));
+  };
+
   const days = dates.map(date => {
     const dayRows = workspace.shipments.filter(row => row.work_date === date);
     let regularCapacityHours = 0;
@@ -721,7 +736,7 @@ export function buildMailroomOperationalModel(
         ? t.transferred_minutes
         : (t.transfer_date === today ? calculateTransferDuration(t.start_time, null, t.break_minutes).netMinutes : 0);
       const allocatedDuration = duration * share;
-      const otM = Math.min(duration, t.overtime_minutes || 0) * share;
+      const otM = getTransferOvertimeMinutes(t, duration) * share;
       const regM = Math.max(0, allocatedDuration - otM);
       const regH = Math.round((regM / 60) * 10) / 10;
       const otH = Math.round((otM / 60) * 10) / 10;
@@ -1044,7 +1059,7 @@ export function buildMailroomOperationalModel(
       ? t.transferred_minutes
       : (t.transfer_date === today ? calculateTransferDuration(t.start_time, null, t.break_minutes).netMinutes : 0);
     const netMin = rawNetMin * totalShare;
-    const otMin = Math.min(rawNetMin, t.overtime_minutes || 0) * totalShare;
+    const otMin = getTransferOvertimeMinutes(t, rawNetMin) * totalShare;
     const regMin = Math.max(0, netMin - otMin);
     return [{
       id: t.id,
