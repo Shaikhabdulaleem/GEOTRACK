@@ -224,8 +224,10 @@ test('calculates turnaround from receiving or validation and groups by destinati
   assert.deepEqual(metrics.map(row => [row.client_id, row.warehouse_code, row.total_minutes, row.shipment_count]), [
     ['barq', 'RUH', 150, 1],
     ['barq', 'Other cities', 180, 1],
-    ['urpay', 'Makanex', 120, 1],
+    ['urpay', 'Makanex', 120, 2],
   ]);
+  const makanex = metrics.find(row => row.client_id === 'urpay' && row.warehouse_code === 'Makanex');
+  assert.equal(makanex?.timed_shipment_count, 1);
   assert.equal(totals.clients.find(row => row.client_code === 'BARQ')?.jnt_units, 0);
   assert.equal(totals.clients.find(row => row.client_code === 'URPAY')?.jnt_units, 2);
 });
@@ -343,4 +345,38 @@ test('attributes overtime handovers in inter-shift gaps (e.g. 6-7 AM) to the pre
       ['barq', 'DMM', 'day', 1],
     ],
   );
+});
+
+test('keeps next-morning Day output on the prior operational date and assigns missing J&T timestamps to Night', () => {
+  const windows = buildShiftTimeWindows([
+    { name: 'Day Shift', start_time: '08:00', end_time: '17:00', crosses_midnight: false, status: 'active' },
+    { name: 'Night Shift', start_time: '21:00', end_time: '05:00', crosses_midnight: true, status: 'active' },
+  ]);
+  const snapshot = parseAymakanCsv([
+    'Tracking,Customer,Receiving Date,Validation Date,LMD Handed Over At,Destination WH,Status,3PL Provider',
+    'DAY-1,Barq,2026-11-27 22:00:00,,2026-11-28 10:00:00,RUH,Delivered,',
+    'JNT-1,Barq,2026-11-27 22:05:00,,,HOF,Delivered,J&T Express',
+    'MISS-1,Barq,2026-11-27 22:10:00,,,DMM,Delivered,',
+  ].join('\n'));
+
+  const metrics = aggregateAymakanTurnaroundMetrics(snapshot, clients, '2026-11-27', windows);
+  assert.deepEqual(
+    metrics.map(row => [
+      row.warehouse_code,
+      row.shift_type,
+      row.labor_date,
+      row.shipment_count,
+      row.timed_shipment_count,
+      row.assumed_shift_count,
+    ]),
+    [
+      ['RUH', 'day', '2026-11-28', 1, 1, 0],
+      ['Makanex', 'night', '2026-11-27', 1, 0, 1],
+      ['DMM', 'unassigned', '2026-11-27', 1, 0, 0],
+    ],
+  );
+
+  const totals = aggregateAymakanSnapshot(snapshot, clients, '2026-11-27');
+  assert.equal(metrics.reduce((sum, row) => sum + row.shipment_count, 0),
+    totals.clients.reduce((sum, row) => sum + row.processed_units, 0));
 });

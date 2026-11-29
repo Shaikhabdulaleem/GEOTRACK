@@ -710,8 +710,11 @@ export interface MailroomDailyTurnaroundMetricRow {
   work_date: string;
   warehouse_code: string;
   shift_type?: 'day' | 'night' | 'unassigned' | 'all';
+  labor_date?: string;
   total_minutes: number;
   shipment_count: number;
+  timed_shipment_count?: number;
+  assumed_shift_count?: number;
   updated_at: string;
 }
 

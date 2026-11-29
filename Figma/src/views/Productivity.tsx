@@ -185,7 +185,7 @@ function OperationsDashboard({
                 <th className="text-left px-3.5 py-2">Home Dept</th>
                 <th className="text-left px-3.5 py-2">Assigned To</th>
                 <th className="text-center px-3.5 py-2">Impact on Mailroom</th>
-                <th className="text-left px-3.5 py-2">Date</th>
+                <th className="text-left px-3.5 py-2">Labor Date → Workload Date</th>
                 <th className="text-right px-3.5 py-2">Regular Hrs</th>
                 <th className="text-right px-3.5 py-2">Overtime Hrs</th>
                 <th className="text-right px-3.5 py-2">Total Hours</th>
@@ -214,7 +214,9 @@ function OperationsDashboard({
                       </span>
                     )}
                   </td>
-                  <td className="px-3.5 py-2 font-mono text-slate-300">{item.date}</td>
+                  <td className="px-3.5 py-2 font-mono text-slate-300">
+                    {item.date} → {item.creditedWorkDates.join(', ')}
+                  </td>
                   <td className="px-3.5 py-2 text-right font-mono text-white">{item.regularHours}h</td>
                   <td className="px-3.5 py-2 text-right font-mono text-amber-300">{item.overtimeHours > 0 ? `+${item.overtimeHours}h OT` : '—'}</td>
                   <td className="px-3.5 py-2 text-right font-mono font-bold text-emerald-400">{item.totalHours}h</td>
@@ -358,6 +360,9 @@ function OperationsDashboard({
                           <Calculator size={12} />
                         </button>
                       )}
+                    </div>
+                    <div className="text-[10px] mt-1 font-mono" style={{ color: '#64748b' }}>
+                      Labor credited: {day.laborDates.map(item => `${item.date}${item.allocationPercent < 100 ? ` (${item.allocationPercent}%)` : ''}`).join(', ')}
                     </div>
                   </td>
                   <td className="px-3 py-2 text-center uppercase text-[10px] font-semibold" style={{ color: day.status === 'finalized' ? '#10b981' : day.status === 'draft' ? '#f59e0b' : '#64748b' }}>

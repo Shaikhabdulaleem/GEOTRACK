@@ -59,6 +59,27 @@ begin
   ) then
     raise exception 'Turnaround storage must contain aggregates only';
   end if;
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'mailroom_daily_turnaround_metrics'
+      and column_name = 'labor_date'
+  ) or not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'mailroom_daily_turnaround_metrics'
+      and column_name = 'timed_shipment_count'
+  ) or not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'mailroom_daily_turnaround_metrics'
+      and column_name = 'assumed_shift_count'
+  ) then
+    raise exception 'Operational-cycle labor date and output/timing split are missing';
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'employee_transfers_overtime_within_duration'
+  ) then
+    raise exception 'Completed transfer overtime must be constrained to transferred duration';
+  end if;
   if (select prosecdef from pg_proc where oid = 'public.save_mailroom_productivity_month(uuid,jsonb)'::regprocedure) then
     raise exception 'Mailroom month-save RPC must remain security invoker';
   end if;

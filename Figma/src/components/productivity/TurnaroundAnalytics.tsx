@@ -36,24 +36,31 @@ export default function TurnaroundAnalytics({ workspace, fromDate, toDate }: Tur
         const metrics = selected.filter(row => row.client_id === client.id);
         const minutes = metrics.reduce((sum, row) => sum + Number(row.total_minutes), 0);
         const shipments = metrics.reduce((sum, row) => sum + Number(row.shipment_count), 0);
+        const timedShipments = metrics.reduce(
+          (sum, row) => sum + Number(row.timed_shipment_count ?? row.shipment_count),
+          0,
+        );
         return {
           id: client.id,
           name: client.name,
           minutes,
           shipments,
-          averageHours: shipments > 0 ? minutes / shipments / 60 : null,
+          timedShipments,
+          averageHours: timedShipments > 0 ? minutes / timedShipments / 60 : null,
         };
       })
       .filter(row => row.shipments > 0);
 
     const totalMinutes = rows.reduce((sum, row) => sum + row.minutes, 0);
     const totalShipments = rows.reduce((sum, row) => sum + row.shipments, 0);
+    const totalTimedShipments = rows.reduce((sum, row) => sum + row.timedShipments, 0);
 
     return {
       branches,
       rows,
-      averageHours: totalShipments > 0 ? totalMinutes / totalShipments / 60 : null,
+      averageHours: totalTimedShipments > 0 ? totalMinutes / totalTimedShipments / 60 : null,
       totalShipments,
+      totalTimedShipments,
     };
   }, [workspace, fromDate, toDate, warehouseFilter, shiftFilter]);
 
@@ -102,7 +109,7 @@ export default function TurnaroundAnalytics({ workspace, fromDate, toDate }: Tur
             {turnaround.averageHours == null ? '—' : `${number(turnaround.averageHours, 2)}h`}
           </div>
           <div className="text-xs mt-1" style={{ color: '#64748b' }}>
-            {number(turnaround.totalShipments)} handed-over shipments
+            {number(turnaround.totalTimedShipments)} timed / {number(turnaround.totalShipments)} output
           </div>
         </div>
 
@@ -113,7 +120,7 @@ export default function TurnaroundAnalytics({ workspace, fromDate, toDate }: Tur
               {row.averageHours == null ? '—' : `${number(row.averageHours, 2)}h`}
             </div>
             <div className="text-xs" style={{ color: '#64748b' }}>
-              {number(row.shipments)} shipments
+              {number(row.timedShipments)} timed / {number(row.shipments)} output
             </div>
           </div>
         ))}

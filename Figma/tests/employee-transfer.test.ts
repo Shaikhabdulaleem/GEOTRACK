@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { calculateTransferDuration } from '../src/lib/transfer-model.ts';
 import { buildFcDashboard } from '../src/lib/fc-productivity-model.ts';
+import { allocateLaborValue, buildOperationalLaborAllocations } from '../src/lib/mailroom-operational-cycle.ts';
 import type { FcWorkspace } from '../src/services/fc-productivity.service.ts';
 import type { DepartmentRow, EmployeeTransferItem } from '../src/types/database.ts';
 
@@ -74,6 +75,30 @@ test('Mailroom productivity model accounts for transferred-in and transferred-ou
   assert.match(serviceCode, /transferredLabor:\s*TransferredLaborItem\[\]/);
   assert.match(serviceCode, /totalTransferredInHours/);
   assert.match(serviceCode, /totalTransferredOutHours/);
+});
+
+test('Mailroom operational date credits next-day attendance, overtime, and transferred support without moving shipment volume', () => {
+  const allocations = buildOperationalLaborAllocations([
+    { work_date: '2026-11-27', labor_date: '2026-11-28', shipment_count: 13000 },
+  ], ['2026-11-27']);
+  assert.deepEqual(allocations['2026-11-27'], [
+    { laborDate: '2026-11-28', share: 1, outputUnits: 13000 },
+  ]);
+  assert.equal(allocateLaborValue(allocations['2026-11-27'], date => date === '2026-11-28' ? 8 : 0), 8);
+  assert.equal(allocateLaborValue(allocations['2026-11-27'], date => date === '2026-11-28' ? 2 : 0), 2);
+  assert.equal(allocateLaborValue(allocations['2026-11-27'], date => date === '2026-11-28' ? 2 : 0), 2);
+});
+
+test('shared labor date is proportionally allocated and never double-counted across operational dates', () => {
+  const allocations = buildOperationalLaborAllocations([
+    { work_date: '2026-11-27', labor_date: '2026-11-28', shipment_count: 13000 },
+    { work_date: '2026-11-28', labor_date: '2026-11-28', shipment_count: 7000 },
+  ], ['2026-11-27', '2026-11-28']);
+  assert.equal(allocations['2026-11-27'][0].share, 0.65);
+  assert.equal(allocations['2026-11-28'][0].share, 0.35);
+  const creditedHours = allocateLaborValue(allocations['2026-11-27'], () => 10)
+    + allocateLaborValue(allocations['2026-11-28'], () => 10);
+  assert.equal(creditedHours, 10);
 });
 
 test('FC dashboard model reports transferred-out workforce to prevent double-counting', () => {

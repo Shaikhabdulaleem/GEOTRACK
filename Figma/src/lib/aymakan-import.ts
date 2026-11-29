@@ -65,8 +65,11 @@ export interface AymakanTurnaroundMetric {
   client_id: string;
   warehouse_code: string;
   shift_type: MailroomShiftType;
+  labor_date: string;
   total_minutes: number;
   shipment_count: number;
+  timed_shipment_count: number;
+  assumed_shift_count: number;
 }
 
 export type AymakanImportGroup = 'receiving' | 'validation';
@@ -546,19 +549,37 @@ export function aggregateAymakanTurnaroundMetrics(
     const startDate = validationGated ? shipment.validation_date : shipment.receiving_date;
     const start = validationGated ? shipment.validation_at_ms : shipment.receiving_at_ms;
     const handover = shipment.lmd_handover_at_ms;
-    if (startDate !== selectedWorkDate || start == null || handover == null || handover < start) return;
+    if (startDate !== selectedWorkDate) return;
     const warehouse = normalizeTurnaroundDestination(shipment.warehouse_code, shipment.third_party_provider);
-    const { shiftType } = detectShipmentShift(handover, windows);
-    const key = `${client.id}:${warehouse}:${shiftType}`;
+    // Aymakan does not provide J&T handover timestamps. Business policy treats
+    // those completed DSP shipments as Night-shift output, but they are not a
+    // valid turnaround-time sample. Other missing timestamps stay visible as
+    // unassigned output so Day + Night + Unassigned reconciles to Processed.
+    const detected = handover == null
+      ? {
+          shiftType: isJntProvider(shipment.third_party_provider) ? 'night' as const : 'unassigned' as const,
+          shiftWorkDate: selectedWorkDate,
+        }
+      : detectShipmentShift(handover, windows);
+    const timed = start != null && handover != null && handover >= start;
+    const assumed = handover == null && isJntProvider(shipment.third_party_provider);
+    const key = `${client.id}:${warehouse}:${detected.shiftType}:${detected.shiftWorkDate}`;
     const metric = totals.get(key) ?? {
       client_id: client.id,
       warehouse_code: warehouse,
-      shift_type: shiftType,
+      shift_type: detected.shiftType,
+      labor_date: detected.shiftWorkDate,
       total_minutes: 0,
       shipment_count: 0,
+      timed_shipment_count: 0,
+      assumed_shift_count: 0,
     };
-    metric.total_minutes += (handover - start) / 60000;
+    if (timed) {
+      metric.total_minutes += (handover! - start!) / 60000;
+      metric.timed_shipment_count += 1;
+    }
     metric.shipment_count += 1;
+    if (assumed) metric.assumed_shift_count += 1;
     totals.set(key, metric);
   });
   return [...totals.values()];

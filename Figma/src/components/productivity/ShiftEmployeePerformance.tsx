@@ -77,13 +77,24 @@ export default function ShiftEmployeePerformance({ workspace, fromDate, toDate }
     [workspace.clients],
   );
 
+  const operationalModel = useMemo(() => {
+    const riyadhToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Riyadh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    return buildMailroomOperationalModel(workspace, fromDate, toDate, riyadhToday);
+  }, [workspace, fromDate, toDate]);
+
+  const laborShareByDate = useMemo(() => {
+    const shares = new Map<string, number>();
+    operationalModel.days.forEach(day => day.laborDates.forEach(item => {
+      shares.set(item.date, (shares.get(item.date) ?? 0) + item.allocationPercent / 100);
+    }));
+    return shares;
+  }, [operationalModel]);
+
   // Compute Day & Night Shift capacity (target units) from DLP schedules & Mailroom hourly productivity rate
   const shiftCapacity = useMemo(() => {
-    const riyadhToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Riyadh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-    const model = buildMailroomOperationalModel(workspace, fromDate, toDate, riyadhToday);
     const activeActivities = workspace.activities.filter(a => a.status === 'active' && a.units_per_labor_hour > 0);
-    const modelRate = model.totalRequiredHours > 0 && (model.totalProcessed || model.totalReceived) > 0
-      ? (model.totalProcessed || model.totalReceived) / model.totalRequiredHours
+    const modelRate = operationalModel.totalRequiredHours > 0 && (operationalModel.totalProcessed || operationalModel.totalReceived) > 0
+      ? (operationalModel.totalProcessed || operationalModel.totalReceived) / operationalModel.totalRequiredHours
       : null;
     const fallbackRate = activeActivities.length > 0
       ? activeActivities.reduce((s, a) => s + Number(a.units_per_labor_hour), 0) / activeActivities.length
@@ -100,10 +111,11 @@ export default function ShiftEmployeePerformance({ workspace, fromDate, toDate }
       if (setting && setting.labor_class !== 'dlp') return;
       const schedules = workspace.schedules[emp.id] ?? [];
       schedules.forEach(s => {
-        if (s.work_date < fromDate || s.work_date > toDate || s.state !== 'working') return;
+        const laborShare = laborShareByDate.get(s.work_date) ?? 0;
+        if (laborShare <= 0 || s.state !== 'working') return;
         if (!isEmployeeActiveOnDate(emp, s.work_date)) return;
         const kind = classifyScheduleShift(s.shift_name, s.crosses_midnight);
-        const hrs = shiftScheduleHours(s.start_time, s.end_time, s.break_minutes, standardHours);
+        const hrs = shiftScheduleHours(s.start_time, s.end_time, s.break_minutes, standardHours) * laborShare;
         if (kind === 'day') dayHours += hrs;
         else if (kind === 'night') nightHours += hrs;
       });
@@ -119,18 +131,21 @@ export default function ShiftEmployeePerformance({ workspace, fromDate, toDate }
       nightTarget,
       totalTarget: dayTarget + nightTarget,
     };
-  }, [workspace, fromDate, toDate]);
+  }, [workspace, operationalModel, laborShareByDate]);
 
   const shiftStats = useMemo(() => {
     const buildSummary = (targetShift: 'day' | 'night', targetCapacity: number) => {
       const rows = periodMetrics.filter(r => r.shift_type === targetShift);
       const shipments = rows.reduce((sum, r) => sum + Number(r.shipment_count), 0);
+      const timedShipments = rows.reduce((sum, r) => sum + Number(r.timed_shipment_count ?? r.shipment_count), 0);
+      const assumedShipments = rows.reduce((sum, r) => sum + Number(r.assumed_shift_count ?? 0), 0);
       const totalMinutes = rows.reduce((sum, r) => sum + Number(r.total_minutes), 0);
-      const byDest = new Map<DestinationBucket, { shipments: number; totalMinutes: number }>();
+      const byDest = new Map<DestinationBucket, { shipments: number; timedShipments: number; totalMinutes: number }>();
       rows.forEach(r => {
         const bucket = normalizeDestinationBucket(r.warehouse_code);
-        const cur = byDest.get(bucket) ?? { shipments: 0, totalMinutes: 0 };
+        const cur = byDest.get(bucket) ?? { shipments: 0, timedShipments: 0, totalMinutes: 0 };
         cur.shipments += Number(r.shipment_count);
+        cur.timedShipments += Number(r.timed_shipment_count ?? r.shipment_count);
         cur.totalMinutes += Number(r.total_minutes);
         byDest.set(bucket, cur);
       });
@@ -138,7 +153,7 @@ export default function ShiftEmployeePerformance({ workspace, fromDate, toDate }
         .map(([warehouse, data]) => ({
           warehouse,
           shipments: data.shipments,
-          avgMinutes: data.shipments > 0 ? data.totalMinutes / data.shipments : null,
+          avgMinutes: data.timedShipments > 0 ? data.totalMinutes / data.timedShipments : null,
           sharePct: shipments > 0 ? (data.shipments / shipments) * 100 : 0,
         }))
         .sort((a, b) => b.shipments - a.shipments);
@@ -149,8 +164,10 @@ export default function ShiftEmployeePerformance({ workspace, fromDate, toDate }
 
       return {
         shipments,
+        timedShipments,
+        assumedShipments,
         totalMinutes,
-        avgMinutes: shipments > 0 ? totalMinutes / shipments : null,
+        avgMinutes: timedShipments > 0 ? totalMinutes / timedShipments : null,
         destinations,
         targetCapacity,
         achievementPct,
@@ -164,8 +181,9 @@ export default function ShiftEmployeePerformance({ workspace, fromDate, toDate }
 
     const filteredRows = periodMetrics.filter(r => shiftFilter === 'all' || r.shift_type === shiftFilter);
     const totalShipments = filteredRows.reduce((sum, r) => sum + Number(r.shipment_count), 0);
+    const totalTimedShipments = filteredRows.reduce((sum, r) => sum + Number(r.timed_shipment_count ?? r.shipment_count), 0);
     const totalMinutes = filteredRows.reduce((sum, r) => sum + Number(r.total_minutes), 0);
-    const overallAvgMinutes = totalShipments > 0 ? totalMinutes / totalShipments : null;
+    const overallAvgMinutes = totalTimedShipments > 0 ? totalMinutes / totalTimedShipments : null;
     const totalCapacity = shiftFilter === 'day'
       ? shiftCapacity.dayTarget
       : shiftFilter === 'night'
@@ -181,6 +199,7 @@ export default function ShiftEmployeePerformance({ workspace, fromDate, toDate }
       nightShipments: number;
       nightMinutes: number;
       totalShipments: number;
+      timedShipments: number;
       totalMinutes: number;
     }>();
 
@@ -193,6 +212,7 @@ export default function ShiftEmployeePerformance({ workspace, fromDate, toDate }
         nightShipments: 0,
         nightMinutes: 0,
         totalShipments: 0,
+        timedShipments: 0,
         totalMinutes: 0,
       });
     });
@@ -202,8 +222,10 @@ export default function ShiftEmployeePerformance({ workspace, fromDate, toDate }
       const entry = destMap.get(bucket);
       if (!entry) return;
       const count = Number(r.shipment_count);
+      const timedCount = Number(r.timed_shipment_count ?? r.shipment_count);
       const mins = Number(r.total_minutes);
       entry.totalShipments += count;
+      entry.timedShipments += timedCount;
       entry.totalMinutes += mins;
       if (r.shift_type === 'day') {
         entry.dayShipments += count;
@@ -219,11 +241,15 @@ export default function ShiftEmployeePerformance({ workspace, fromDate, toDate }
     const unassignedShipments = periodMetrics
       .filter(r => r.shift_type === 'unassigned')
       .reduce((sum, r) => sum + Number(r.shipment_count), 0);
+    const canReconcile = shiftFilter === 'all' && warehouseFilter === 'all' && clientFilter === 'all';
+    const processedTotal = canReconcile ? operationalModel.totalProcessed : null;
+    const reconciliationVariance = processedTotal == null ? null : totalShipments - processedTotal;
 
     return {
       day,
       night,
       totalShipments,
+      totalTimedShipments,
       totalCapacity,
       totalAchievementPct,
       totalVariance,
@@ -231,25 +257,28 @@ export default function ShiftEmployeePerformance({ workspace, fromDate, toDate }
       destinationRows,
       hasLegacyOnly,
       unassignedShipments,
+      processedTotal,
+      reconciliationVariance,
     };
-  }, [periodMetrics, shiftFilter, warehouseFilter, shiftCapacity]);
+  }, [periodMetrics, shiftFilter, warehouseFilter, clientFilter, shiftCapacity, operationalModel.totalProcessed]);
 
   const employeeRoster = useMemo(() => {
     const attendanceByEmp = new Map<string, { daysPresent: number; workedMinutes: number }>();
     workspace.attendance.forEach(record => {
-      if (record.attendance_date < fromDate || record.attendance_date > toDate) return;
+      const laborShare = laborShareByDate.get(record.attendance_date) ?? 0;
+      if (laborShare <= 0) return;
       const cur = attendanceByEmp.get(record.employee_id) ?? { daysPresent: 0, workedMinutes: 0 };
       const isPresent = Boolean(record.check_in_at) || ['present', 'late', 'completed'].includes(record.status);
       if (isPresent) cur.daysPresent += 1;
-      cur.workedMinutes += record.worked_minutes ?? 0;
+      cur.workedMinutes += (record.worked_minutes ?? 0) * laborShare;
       attendanceByEmp.set(record.employee_id, cur);
     });
 
     const rows = workspace.employees
-      .filter(emp => isEmployeeActiveOnDate(emp, toDate) || isEmployeeActiveOnDate(emp, fromDate))
+      .filter(emp => [...laborShareByDate.keys()].some(date => isEmployeeActiveOnDate(emp, date)))
       .map(emp => {
         const schedules = (workspace.schedules[emp.id] ?? []).filter(
-          s => s.work_date >= fromDate && s.work_date <= toDate && s.state === 'working',
+          s => (laborShareByDate.get(s.work_date) ?? 0) > 0 && s.state === 'working',
         );
         let dayCount = 0;
         let nightCount = 0;
@@ -320,7 +349,7 @@ export default function ShiftEmployeePerformance({ workspace, fromDate, toDate }
       dayScheduledCount,
       nightScheduledCount,
     };
-  }, [workspace.employees, workspace.schedules, workspace.attendance, fromDate, toDate, shiftFilter, shiftStats]);
+  }, [workspace.employees, workspace.schedules, workspace.attendance, toDate, shiftFilter, shiftStats, laborShareByDate]);
 
   return (
     <div className="space-y-4">
@@ -386,7 +415,7 @@ export default function ShiftEmployeePerformance({ workspace, fromDate, toDate }
 
       {!shiftStats.hasLegacyOnly && shiftStats.unassignedShipments > 0 && (
         <div className="rounded-xl p-3 text-xs" style={{ background: 'rgba(245,158,11,0.1)', border: '1px solid rgba(245,158,11,0.25)', color: '#fcd34d' }}>
-          {formatNumber(shiftStats.unassignedShipments)} turnaround shipments in this period were saved without a Day/Night shift assignment (for example, overtime handovers outside scheduled shift hours). Re-import the Aymakan CSV in Daily Entry to attribute them to Day or Night shift.
+          {formatNumber(shiftStats.unassignedShipments)} processed shipments have no usable handover timestamp and are shown as Unassigned. J&amp;T shipments without timestamps are already assigned to Night Shift by policy.
         </div>
       )}
 
@@ -401,6 +430,14 @@ export default function ShiftEmployeePerformance({ workspace, fromDate, toDate }
           <div className="text-xs mt-1" style={{ color: '#94a3b8' }}>
             Capacity Target: <span className="font-mono text-white">{shiftStats.totalCapacity > 0 ? formatNumber(shiftStats.totalCapacity) : '—'}</span>
           </div>
+          <div className="text-[10px] mt-1" style={{ color: '#64748b' }}>
+            {formatNumber(shiftStats.totalTimedShipments)} timed samples · {formatNumber(shiftStats.day.assumedShipments + shiftStats.night.assumedShipments)} assumed by policy
+          </div>
+          {shiftStats.processedTotal != null && (
+            <div className="text-[10px] mt-1" style={{ color: shiftStats.reconciliationVariance === 0 ? '#10b981' : '#f59e0b' }}>
+              Processed reconciliation: {formatNumber(shiftStats.processedTotal)} · variance {shiftStats.reconciliationVariance! >= 0 ? '+' : ''}{formatNumber(shiftStats.reconciliationVariance!)}
+            </div>
+          )}
         </div>
 
         <div className="rounded-xl p-4" style={panelStyle}>
@@ -434,7 +471,7 @@ export default function ShiftEmployeePerformance({ workspace, fromDate, toDate }
             <span className="text-xl font-bold font-mono" style={{ color: '#c4b5fd' }}>{formatNumber(shiftStats.night.shipments)}</span>
           </div>
           <div className="text-xs mt-1" style={{ color: '#64748b' }}>
-            Day ({shiftStats.day.achievementPct != null ? `${formatNumber(shiftStats.day.achievementPct, 0)}%` : '—'}) · Night ({shiftStats.night.achievementPct != null ? `${formatNumber(shiftStats.night.achievementPct, 0)}%` : '—'})
+            Day ({shiftStats.day.achievementPct != null ? `${formatNumber(shiftStats.day.achievementPct, 0)}%` : '—'}) · Night ({shiftStats.night.achievementPct != null ? `${formatNumber(shiftStats.night.achievementPct, 0)}%` : '—'}) · Unassigned {formatNumber(shiftStats.unassignedShipments)}
           </div>
         </div>
 
@@ -667,7 +704,7 @@ export default function ShiftEmployeePerformance({ workspace, fromDate, toDate }
                     {formatNumber(row.totalShipments)}
                   </td>
                   <td className="px-4 py-2.5 text-right font-mono font-semibold" style={{ color: '#6ee7b7' }}>
-                    {row.totalShipments > 0 ? formatDuration(row.totalMinutes / row.totalShipments) : '—'}
+                    {row.timedShipments > 0 ? formatDuration(row.totalMinutes / row.timedShipments) : '—'}
                   </td>
                 </tr>
               ))}

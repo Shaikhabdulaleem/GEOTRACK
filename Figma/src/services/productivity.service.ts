@@ -2,6 +2,7 @@ import { getSupabaseClient } from '../lib/supabase';
 import { executeQuery } from './database.service';
 import { shiftService } from './shift.service';
 import { transferService, calculateTransferDuration } from './transfer.service';
+import { buildOperationalLaborAllocations } from '../lib/mailroom-operational-cycle';
 import {
   isEmployeeActiveOnDate,
   getApprovedOvertimeMinutes,
@@ -83,8 +84,11 @@ export interface MailroomTurnaroundMetricInput {
   client_id: string;
   warehouse_code: string;
   shift_type?: 'day' | 'night' | 'unassigned' | 'all';
+  labor_date?: string;
   total_minutes: number;
   shipment_count: number;
+  timed_shipment_count?: number;
+  assumed_shift_count?: number;
 }
 
 export interface TransferredLaborItem {
@@ -95,6 +99,7 @@ export interface TransferredLaborItem {
   fromDepartmentName: string;
   toDepartmentName: string;
   date: string;
+  creditedWorkDates: string[];
   startTime: string;
   endTime: string | null;
   regularHours: number;
@@ -171,6 +176,7 @@ export interface MailroomDayCapacity {
   transferredInOtHours: number;
   transferredInCount: number;
   transferredOutRegHours: number;
+  laborDates: { date: string; allocationPercent: number; outputUnits: number }[];
   transferredWorkers: {
     employeeName: string;
     employeeCode: string;
@@ -511,6 +517,14 @@ export function buildMailroomOperationalModel(
     attendanceByEmployeeDate.set(key, [...(attendanceByEmployeeDate.get(key) ?? []), row]);
   });
 
+  // Output remains on the operational shipment date, while labor capacity is
+  // credited from the date/shift that actually completed that output. If one
+  // labor date serves multiple operational dates, allocate its hours by output
+  // share so attendance, OT, and transfers are never double-counted.
+  const operationalLaborAllocations = buildOperationalLaborAllocations(workspace.turnaroundMetrics, dates);
+  const laborAllocationsFor = (workDate: string) => operationalLaborAllocations[workDate]
+    ?? [{ laborDate: workDate, share: 1, outputUnits: 0 }];
+
   const defaultEmployeeSetting = (employee: EmployeeProfileRow) => {
     const direct = /labou?r|worker|operation assistant/i.test(employee.job_title ?? '');
     return {
@@ -602,6 +616,19 @@ export function buildMailroomOperationalModel(
     return workedMinutes > 0 ? workedMinutes / 60 : scheduledHours;
   };
 
+  const getAttributedOvertimeHours = (employeeId: string, workDate: string): number =>
+    laborAllocationsFor(workDate).reduce((total, { laborDate, share }) => {
+      const { effectiveMinutes, status } = getEffectiveApprovedOvertimeMinutes(
+        employeeId,
+        laborDate,
+        workspace.attendance,
+        workspace.overtimeRecords ?? [],
+      );
+      const approvedHours = status === 'rejected' ? 0 : effectiveMinutes / 60;
+      const offDayHours = getOffDayOtHours(employeeId, laborDate);
+      return total + Math.max(approvedHours, offDayHours) * share;
+    }, 0);
+
   const days = dates.map(date => {
     const dayRows = workspace.shipments.filter(row => row.work_date === date);
     let regularCapacityHours = 0;
@@ -612,46 +639,41 @@ export function buildMailroomOperationalModel(
     let activeThreePlCount = 0;
     const eligible: Array<{ id: string; cap: number; regularHours: number }> = [];
     const scheduledEmployees: Array<{ id: string; regularHours: number; cap: number; eligible: boolean }> = [];
+    const laborAllocations = laborAllocationsFor(date);
 
     workspace.employees.forEach(employee => {
-      if (!isEmployeeActiveOnDate(employee, date)) return;
       const setting = settingFor(employee);
       if (setting.labor_class !== 'dlp') return;
-
-      activeDlpCount += 1;
-      if (setting.employment_source === '3pl') {
-        activeThreePlCount += 1;
-      } else {
-        activeOwnCount += 1;
-      }
-
-      const schedule = workspace.schedules[employee.id]?.find(row => row.work_date === date);
-      if (!schedule || schedule.state !== 'working') return;
-      scheduledDlp += 1;
-
-      const offDayOt = getOffDayOtHours(employee.id, date);
-      const isOffDayKeptForOt = offDayOt > 0;
-
-      // If the employee came on their off-day and is being compensated as Overtime ("Keep for OT"),
-      // their hours on this day are Overtime to cover the workload shortage, NOT regular capacity.
-      if (!isOffDayKeptForOt) {
+      let activeForWorkload = false;
+      let scheduledForWorkload = false;
+      let employeeRegularHours = 0;
+      let employeeOtCap = 0;
+      laborAllocations.forEach(({ laborDate, share }) => {
+        if (!isEmployeeActiveOnDate(employee, laborDate)) return;
+        activeForWorkload = true;
+        const schedule = workspace.schedules[employee.id]?.find(row => row.work_date === laborDate);
+        if (!schedule || schedule.state !== 'working') return;
+        scheduledForWorkload = true;
+        if (getOffDayOtHours(employee.id, laborDate) > 0) return;
         const scheduledHours = shiftHours(schedule) * (1 - workspace.settings.planned_absence_percent / 100);
-        let workedRegularHours = scheduledHours;
-        if (date < today) {
-          const records = attendanceByEmployeeDate.get(`${employee.id}:${date}`) ?? [];
-          const workedHours = records.reduce((sum, row) => sum + Math.max(0, row.worked_minutes - row.overtime_minutes) / 60, 0);
-          workedRegularHours = workedHours > 0 ? workedHours : scheduledHours;
-          regularCapacityHours += workedRegularHours;
-        } else {
-          regularCapacityHours += scheduledHours;
-        }
-
-        const cap = setting.max_overtime_hours_override ?? workspace.settings.max_overtime_hours_per_day;
-        scheduledEmployees.push({ id: employee.id, regularHours: workedRegularHours, cap, eligible: setting.overtime_eligible });
-        if (setting.overtime_eligible) {
-          overtimeCapacityHours += cap;
-          eligible.push({ id: employee.id, cap, regularHours: workedRegularHours });
-        }
+        const records = attendanceByEmployeeDate.get(`${employee.id}:${laborDate}`) ?? [];
+        const workedHours = records.reduce((sum, row) => sum + Math.max(0, row.worked_minutes - row.overtime_minutes) / 60, 0);
+        const actualRegularHours = laborDate < today && workedHours > 0 ? workedHours : scheduledHours;
+        employeeRegularHours += actualRegularHours * share;
+        employeeOtCap += (setting.max_overtime_hours_override ?? workspace.settings.max_overtime_hours_per_day) * share;
+      });
+      if (activeForWorkload) {
+        activeDlpCount += 1;
+        if (setting.employment_source === '3pl') activeThreePlCount += 1;
+        else activeOwnCount += 1;
+      }
+      if (!scheduledForWorkload) return;
+      scheduledDlp += 1;
+      regularCapacityHours += employeeRegularHours;
+      scheduledEmployees.push({ id: employee.id, regularHours: employeeRegularHours, cap: employeeOtCap, eligible: setting.overtime_eligible });
+      if (setting.overtime_eligible) {
+        overtimeCapacityHours += employeeOtCap;
+        eligible.push({ id: employee.id, cap: employeeOtCap, regularHours: employeeRegularHours });
       }
     });
 
@@ -675,13 +697,14 @@ export function buildMailroomOperationalModel(
       (mailroomDeptId && t.from_department_id === mailroomDeptId) ||
       t.from_department?.name?.toLowerCase().includes('mailroom') || false;
 
-    const dayTransfers = (workspace.transfers ?? []).filter(
-      t => t.transfer_date === date && t.status !== 'cancelled'
-    );
+    const laborShareByDate = new Map(laborAllocations.map(item => [item.laborDate, item.share]));
+    const dayTransfers = (workspace.transfers ?? [])
+      .filter(t => t.status !== 'cancelled' && (laborShareByDate.get(t.transfer_date) ?? 0) > 0)
+      .map(t => ({ transfer: t, share: laborShareByDate.get(t.transfer_date) ?? 0 }));
     let dayTransferredInRegHours = 0;
     let dayTransferredInOtHours = 0;
     let dayTransferredOutRegHours = 0;
-    let dayTransferredInCount = 0;
+    const dayTransferredInIds = new Set<string>();
     const dayTransferredOtEmpIds = new Set<string>();
     const dayTransferredWorkers: {
       employeeName: string;
@@ -691,12 +714,15 @@ export function buildMailroomOperationalModel(
       overtimeHours: number;
     }[] = [];
 
-    dayTransfers.forEach(t => {
+    dayTransfers.forEach(({ transfer: t, share }) => {
+      // Never let an unfinished historical transfer grow against Date.now().
+      // Only today's active transfer receives a live duration.
       const duration = t.status === 'completed'
         ? t.transferred_minutes
-        : calculateTransferDuration(t.start_time, null, t.break_minutes).netMinutes;
-      const otM = t.overtime_minutes || 0;
-      const regM = Math.max(0, duration - otM);
+        : (t.transfer_date === today ? calculateTransferDuration(t.start_time, null, t.break_minutes).netMinutes : 0);
+      const allocatedDuration = duration * share;
+      const otM = Math.min(duration, t.overtime_minutes || 0) * share;
+      const regM = Math.max(0, allocatedDuration - otM);
       const regH = Math.round((regM / 60) * 10) / 10;
       const otH = Math.round((otM / 60) * 10) / 10;
 
@@ -704,9 +730,7 @@ export function buildMailroomOperationalModel(
         dayTransferredInRegHours += regH;
         dayTransferredInOtHours += otH;
         if (otH > 0) dayTransferredOtEmpIds.add(t.employee_id);
-        dayTransferredInCount += 1;
-        activeDlpCount += 1;
-        scheduledDlp += 1;
+        dayTransferredInIds.add(t.employee_id);
         dayTransferredWorkers.push({
           employeeName: t.employee?.full_name || 'Transferred Employee',
           employeeCode: t.employee?.employee_code || '',
@@ -718,6 +742,9 @@ export function buildMailroomOperationalModel(
         dayTransferredOutRegHours += regH;
       }
     });
+
+    activeDlpCount += dayTransferredInIds.size;
+    scheduledDlp += dayTransferredInIds.size;
 
     regularCapacityHours = Math.max(0, regularCapacityHours + dayTransferredInRegHours - dayTransferredOutRegHours);
 
@@ -802,16 +829,8 @@ export function buildMailroomOperationalModel(
     workspace.employees.forEach(employee => {
       const setting = settingFor(employee);
       if (setting.labor_class !== 'dlp') return;
-      if (!isEmployeeActiveOnDate(employee, date)) return;
-
-      const { effectiveMinutes, status } = getEffectiveApprovedOvertimeMinutes(employee.id, date, workspace.attendance, workspace.overtimeRecords ?? []);
-      let hours = status === 'rejected' ? 0 : effectiveMinutes / 60;
-
-      // Include off-day work kept for Overtime
-      const offDayOt = getOffDayOtHours(employee.id, date);
-      if (offDayOt > 0) {
-        hours = Math.max(hours, offDayOt);
-      }
+      if (!laborAllocations.some(item => isEmployeeActiveOnDate(employee, item.laborDate))) return;
+      const hours = getAttributedOvertimeHours(employee.id, date);
 
       if (hours > 0) {
         const rate = getEmployeeOtRate(setting, workspace.settings);
@@ -857,8 +876,13 @@ export function buildMailroomOperationalModel(
       otRequiredPerPerson,
       transferredInRegHours: Math.round(dayTransferredInRegHours * 10) / 10,
       transferredInOtHours: Math.round(dayTransferredInOtHours * 10) / 10,
-      transferredInCount: dayTransferredInCount,
+      transferredInCount: dayTransferredInIds.size,
       transferredOutRegHours: Math.round(dayTransferredOutRegHours * 10) / 10,
+      laborDates: laborAllocations.map(item => ({
+        date: item.laborDate,
+        allocationPercent: Math.round(item.share * 1000) / 10,
+        outputUnits: item.outputUnits,
+      })),
       transferredWorkers: dayTransferredWorkers,
     };
   });
@@ -957,16 +981,8 @@ export function buildMailroomOperationalModel(
     workspace.employees.forEach(employee => {
       const setting = settingFor(employee);
       if (setting.labor_class !== 'dlp') return;
-      if (!isEmployeeActiveOnDate(employee, day.date)) return;
-
-      const { effectiveMinutes, status } = getEffectiveApprovedOvertimeMinutes(employee.id, day.date, workspace.attendance, workspace.overtimeRecords ?? []);
-      let hours = status === 'rejected' ? 0 : effectiveMinutes / 60;
-
-      // Include off-day work kept for Overtime
-      const offDayOt = getOffDayOtHours(employee.id, day.date);
-      if (offDayOt > 0) {
-        hours = Math.max(hours, offDayOt);
-      }
+      if (!laborAllocationsFor(day.date).some(item => isEmployeeActiveOnDate(employee, item.laborDate))) return;
+      const hours = getAttributedOvertimeHours(employee.id, day.date);
 
       if (hours > 0) {
         const rate = getEmployeeOtRate(setting, workspace.settings);
@@ -998,24 +1014,56 @@ export function buildMailroomOperationalModel(
     if (setting.labor_class !== 'dlp') return;
 
     // Check if active on at least 1 day in this period (e.g. active Nov 1-17, deactivated on Nov 18)
-    const wasActiveInPeriod = officialDays.some(day => isEmployeeActiveOnDate(employee, day.date));
+    const wasActiveInPeriod = officialDays.some(day =>
+      laborAllocationsFor(day.date).some(item => isEmployeeActiveOnDate(employee, item.laborDate)),
+    );
     if (wasActiveInPeriod) {
       allPeriodActiveDlpIds.add(employee.id);
     }
 
     officialDays.forEach(day => {
-      if (!isEmployeeActiveOnDate(employee, day.date)) return;
-      const { effectiveMinutes, status } = getEffectiveApprovedOvertimeMinutes(
-        employee.id,
-        day.date,
-        workspace.attendance,
-        workspace.overtimeRecords ?? [],
-      );
-      const offDayOt = getOffDayOtHours(employee.id, day.date);
-      if ((status !== 'rejected' && effectiveMinutes > 0) || offDayOt > 0) {
+      if (getAttributedOvertimeHours(employee.id, day.date) > 0) {
         allPeriodOtEmployeeIds.add(employee.id);
       }
     });
+  });
+
+  const relevantTransferredLabor = (workspace.transfers ?? []).flatMap(t => {
+    if (t.status === 'cancelled') return [];
+    const isTarget = Boolean((workspace.department?.id && t.to_department_id === workspace.department.id)
+      || t.to_department?.name?.toLowerCase().includes('mailroom'));
+    const isSource = Boolean((workspace.department?.id && t.from_department_id === workspace.department.id)
+      || t.from_department?.name?.toLowerCase().includes('mailroom'));
+    if (!isTarget && !isSource) return [];
+    const credits = targetDays.flatMap(day => laborAllocationsFor(day.date)
+      .filter(item => item.laborDate === t.transfer_date)
+      .map(item => ({ workDate: day.date, share: item.share })));
+    const totalShare = credits.reduce((sum, item) => sum + item.share, 0);
+    if (totalShare <= 0) return [];
+    const rawNetMin = t.status === 'completed'
+      ? t.transferred_minutes
+      : (t.transfer_date === today ? calculateTransferDuration(t.start_time, null, t.break_minutes).netMinutes : 0);
+    const netMin = rawNetMin * totalShare;
+    const otMin = Math.min(rawNetMin, t.overtime_minutes || 0) * totalShare;
+    const regMin = Math.max(0, netMin - otMin);
+    return [{
+      id: t.id,
+      employeeId: t.employee_id,
+      employeeName: t.employee?.full_name || 'Transferred Employee',
+      employeeCode: t.employee?.employee_code || '',
+      fromDepartmentName: t.from_department?.name || 'Department',
+      toDepartmentName: t.to_department?.name || 'Department',
+      date: t.transfer_date,
+      creditedWorkDates: [...new Set(credits.map(item => item.workDate))],
+      startTime: t.start_time,
+      endTime: t.end_time,
+      regularHours: Math.round((regMin / 60) * 100) / 100,
+      overtimeHours: Math.round((otMin / 60) * 100) / 100,
+      totalHours: Math.round((netMin / 60) * 100) / 100,
+      status: t.status,
+      reason: t.reason,
+      transferRole: isTarget ? 'incoming' as const : 'outgoing' as const,
+    }];
   });
 
   return {
@@ -1060,58 +1108,16 @@ export function buildMailroomOperationalModel(
     overtimeAllocations,
     approvedOvertimeByEmployee,
     draftDates: dates.filter(date => entryByDate.get(date)?.status === 'draft'),
-    totalTransferredInHours: Math.round(
-      (workspace.transfers ?? [])
-        .filter(t => t.status !== 'cancelled' && (t.to_department?.name?.toLowerCase().includes('mailroom') || (workspace.department?.id && t.to_department_id === workspace.department.id)))
-        .reduce((sum, t) => sum + (t.status === 'completed' ? t.transferred_minutes : calculateTransferDuration(t.start_time, null, t.break_minutes).netMinutes) / 60, 0) * 100
-    ) / 100,
-    totalTransferredInCount: new Set(
-      (workspace.transfers ?? [])
-        .filter(t => t.status !== 'cancelled' && (t.to_department?.name?.toLowerCase().includes('mailroom') || (workspace.department?.id && t.to_department_id === workspace.department.id)))
-        .map(t => t.employee_id)
-    ).size,
-    totalTransferredOtHours: Math.round(
-      (workspace.transfers ?? [])
-        .filter(t => t.status !== 'cancelled' && (t.to_department?.name?.toLowerCase().includes('mailroom') || (workspace.department?.id && t.to_department_id === workspace.department.id)))
-        .reduce((sum, t) => sum + (t.overtime_minutes || 0) / 60, 0) * 10
-    ) / 10,
-    totalTransferredOutHours: Math.round(
-      (workspace.transfers ?? [])
-        .filter(t => t.status !== 'cancelled' && (t.from_department?.name?.toLowerCase().includes('mailroom') || (workspace.department?.id && t.from_department_id === workspace.department.id)))
-        .reduce((sum, t) => sum + (t.status === 'completed' ? t.transferred_minutes : calculateTransferDuration(t.start_time, null, t.break_minutes).netMinutes) / 60, 0) * 100
-    ) / 100,
-    totalTransferredOutCount: new Set(
-      (workspace.transfers ?? [])
-        .filter(t => t.status !== 'cancelled' && (t.from_department?.name?.toLowerCase().includes('mailroom') || (workspace.department?.id && t.from_department_id === workspace.department.id)))
-        .map(t => t.employee_id)
-    ).size,
-    transferredLabor: (workspace.transfers ?? [])
-      .filter(t => t.status !== 'cancelled')
-      .map(t => {
-        const netMin = t.status === 'completed' ? t.transferred_minutes : calculateTransferDuration(t.start_time, null, t.break_minutes).netMinutes;
-        const otMin = t.overtime_minutes || 0;
-        const regMin = Math.max(0, netMin - otMin);
-        const isTarget = (workspace.department?.id && t.to_department_id === workspace.department.id) || t.to_department?.name?.toLowerCase().includes('mailroom');
-        const isSource = (workspace.department?.id && t.from_department_id === workspace.department.id) || t.from_department?.name?.toLowerCase().includes('mailroom');
-        const role: 'incoming' | 'outgoing' | 'other' = isTarget ? 'incoming' : isSource ? 'outgoing' : 'other';
-        return {
-          id: t.id,
-          employeeId: t.employee_id,
-          employeeName: t.employee?.full_name || 'Transferred Employee',
-          employeeCode: t.employee?.employee_code || '',
-          fromDepartmentName: t.from_department?.name || 'Department',
-          toDepartmentName: t.to_department?.name || 'Department',
-          date: t.transfer_date,
-          startTime: t.start_time,
-          endTime: t.end_time,
-          regularHours: Math.round((regMin / 60) * 100) / 100,
-          overtimeHours: Math.round((otMin / 60) * 100) / 100,
-          totalHours: Math.round((netMin / 60) * 100) / 100,
-          status: t.status,
-          reason: t.reason,
-          transferRole: role,
-        };
-      }),
+    totalTransferredInHours: Math.round(targetDays.reduce(
+      (sum, day) => sum + day.transferredInRegHours + day.transferredInOtHours, 0,
+    ) * 100) / 100,
+    totalTransferredInCount: new Set(relevantTransferredLabor
+      .filter(item => item.transferRole === 'incoming').map(item => item.employeeId)).size,
+    totalTransferredOtHours: Math.round(targetDays.reduce((sum, day) => sum + day.transferredInOtHours, 0) * 10) / 10,
+    totalTransferredOutHours: Math.round(targetDays.reduce((sum, day) => sum + day.transferredOutRegHours, 0) * 100) / 100,
+    totalTransferredOutCount: new Set(relevantTransferredLabor
+      .filter(item => item.transferRole === 'outgoing').map(item => item.employeeId)).size,
+    transferredLabor: relevantTransferredLabor,
   };
 }
 
@@ -1486,6 +1492,10 @@ export const productivityService = {
 
   async loadMailroomWorkspace(organizationId: string, fromDate: string, toDate: string): Promise<MailroomWorkspace | null> {
     const client = getSupabaseClient();
+    // A shipment operational day can be completed by the following morning's
+    // Day shift. Load one additional labor day while keeping shipment metrics
+    // scoped to the requested operational range.
+    const laborDataToDate = addDays(toDate, 1);
     const departmentRows = await executeQuery<DepartmentRow[]>(
       client.from('departments').select('*').eq('organization_id', organizationId).ilike('name', 'Mailroom').eq('status', 'active').limit(1),
       'Unable to find the Mailroom department.',
@@ -1501,14 +1511,14 @@ export const productivityService = {
       executeQuery(client.from('mailroom_daily_shipments').select('*').eq('organization_id', organizationId).lte('work_date', toDate).order('work_date'), 'Unable to load Mailroom shipment entries.'),
       executeQuery(client.from('employee_profiles').select('*').eq('organization_id', organizationId).eq('branch_id', department.branch_id).eq('department_id', department.id).order('full_name'), 'Unable to load Mailroom employees.'),
       executeQuery(client.from('mailroom_employee_settings').select('*').eq('organization_id', organizationId), 'Unable to load Mailroom workforce settings.'),
-      executeQuery(client.from('attendance_records').select('*').eq('organization_id', organizationId).gte('attendance_date', fromDate).lte('attendance_date', toDate), 'Unable to load Mailroom attendance.'),
+      executeQuery(client.from('attendance_records').select('*').eq('organization_id', organizationId).gte('attendance_date', fromDate).lte('attendance_date', laborDataToDate), 'Unable to load Mailroom attendance.'),
       executeQuery(client.from('mailroom_daily_entries').select('*').eq('organization_id', organizationId).lte('work_date', toDate).order('work_date'), 'Unable to load Mailroom daily entries.'),
       executeQuery(client.from('mailroom_dsp_partners').select('*').eq('organization_id', organizationId).order('sort_order'), 'Unable to load DSP partners.'),
       executeQuery(client.from('mailroom_daily_dsp_allocations').select('*').eq('organization_id', organizationId), 'Unable to load DSP allocations.'),
       executeQuery(client.from('mailroom_daily_turnaround_metrics').select('*').eq('organization_id', organizationId).gte('work_date', fromDate).lte('work_date', toDate), 'Unable to load turnaround metrics.'),
       executeQuery(client.from('overtime_records').select('*').eq('organization_id', organizationId), 'Unable to load Overtime records.'),
       shiftService.listOffDayCompensations(organizationId).catch(() => []),
-      transferService.listTransfers({ organizationId, fromDate, toDate }).catch(() => []),
+      transferService.listTransfers({ organizationId, fromDate, toDate: laborDataToDate }),
       shiftService.listShifts(organizationId).catch(() => []),
     ]);
     const settings = settingsRows[0];
@@ -1541,7 +1551,7 @@ export const productivityService = {
     }
     const schedules = Object.fromEntries(await Promise.all(employees.map(async employee => [
       employee.id,
-      await executeQuery(client.rpc('resolve_employee_schedule', { p_employee_id: employee.id, p_start_date: fromDate, p_end_date: toDate }), 'Unable to resolve Mailroom schedules.'),
+      await executeQuery(client.rpc('resolve_employee_schedule', { p_employee_id: employee.id, p_start_date: fromDate, p_end_date: laborDataToDate }), 'Unable to resolve Mailroom schedules.'),
     ])));
     return { department, settings, clients, activities, mappings, shipments, employees, employeeSettings, schedules, attendance, dailyEntries, dspPartners, dspAllocations, turnaroundMetrics, overtimeRecords, offDayCompensations, transfers, shifts };
   },

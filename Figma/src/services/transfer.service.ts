@@ -65,6 +65,17 @@ export interface UpdateTransferInput {
   status?: TransferStatus;
 }
 
+function riyadhDateForTimestamp(value: string): string {
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value.slice(0, 10);
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Riyadh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(parsed);
+}
+
 export const transferService = {
   async listTransfers(filters: TransferListFilters): Promise<EmployeeTransferItem[]> {
     const client = getSupabaseClient();
@@ -141,14 +152,16 @@ export const transferService = {
 
   async startTransfer(input: StartTransferInput): Promise<EmployeeTransferRow> {
     const client = getSupabaseClient();
+    const startTime = input.startTime ?? new Date().toISOString();
+    const transferDate = input.transferDate ?? riyadhDateForTimestamp(startTime);
     try {
       return await executeQuery<EmployeeTransferRow>(
         client.rpc('start_employee_transfer', {
           p_organization_id: input.organizationId,
           p_employee_id: input.employeeId,
           p_to_department_id: input.toDepartmentId,
-          p_transfer_date: input.transferDate ?? null,
-          p_start_time: input.startTime ?? null,
+          p_transfer_date: transferDate,
+          p_start_time: startTime,
           p_end_time: input.endTime ?? null,
           p_break_minutes: input.breakMinutes ?? 0,
           p_overtime_minutes: input.overtimeMinutes ?? 0,
@@ -165,7 +178,6 @@ export const transferService = {
         'Unable to load employee.',
       );
 
-      const startTime = input.startTime ?? new Date().toISOString();
       let status: TransferStatus = 'active';
       let transferredMinutes = 0;
 
@@ -183,7 +195,7 @@ export const transferService = {
             employee_id: input.employeeId,
             from_department_id: employee.department_id,
             to_department_id: input.toDepartmentId,
-            transfer_date: input.transferDate ?? startTime.slice(0, 10),
+            transfer_date: transferDate,
             start_time: startTime,
             end_time: input.endTime ?? null,
             status,
