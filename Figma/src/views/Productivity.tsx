@@ -515,10 +515,14 @@ function OperationsDashboard({
           </thead>
           <tbody>
             {model.days.map(day => {
+              const displayOtHours = Math.round(day.actualOvertimeHours * 10) / 10;
+              const displayReqOtHours = Math.round(day.overtimeRecommendedHours * 10) / 10;
+              const hasActualOt = displayOtHours > 0;
+              const hasReqOt = displayReqOtHours > 0;
               const variance = day.actualOvertimeHours - day.overtimeRecommendedHours;
-              const fulfillmentPercent = day.overtimeRecommendedHours > 0
+              const fulfillmentPercent = hasReqOt
                 ? Math.min(100, Math.round((day.actualOvertimeHours / day.overtimeRecommendedHours) * 100))
-                : (day.actualOvertimeHours > 0 ? 100 : null);
+                : (hasActualOt ? 100 : null);
               return (
                 <tr key={day.date} className="border-t" style={{ borderColor: '#1e3a5a' }}>
                   <td className="px-3 py-2 text-white font-medium whitespace-nowrap">
@@ -603,9 +607,9 @@ function OperationsDashboard({
                   <td className="px-3 py-2 text-right font-mono text-[11px]" style={{ color: day.overtimeRecommendedCost > 0 ? '#c4b5fd' : '#64748b' }}>
                     {day.overtimeRecommendedCost > 0 ? `SAR ${number(day.overtimeRecommendedCost, 2)}` : '—'}
                   </td>
-                  <td className="px-3 py-2 text-right font-mono font-bold" style={{ color: day.actualOvertimeHours > 0 ? '#10b981' : '#64748b' }}>
+                  <td className="px-3 py-2 text-right font-mono font-bold" style={{ color: hasActualOt ? '#10b981' : '#64748b' }}>
                     {number(day.actualOvertimeHours, 1)}h
-                    {day.actualOvertimeHours > 0 && (
+                    {hasActualOt && (
                       <div className="text-[10px] font-normal" style={{ color: '#6ee7b7' }}>
                         {day.actualOtEmployeesCount} {day.actualOtEmployeesCount === 1 ? 'employee' : 'employees'}
                       </div>
@@ -616,11 +620,11 @@ function OperationsDashboard({
                       </div>
                     )}
                   </td>
-                  <td className="px-3 py-2 text-right font-mono font-bold" style={{ color: day.actualOvertimeCost > 0 ? '#f59e0b' : '#64748b' }}>
-                    {day.actualOvertimeCost > 0 ? `SAR ${number(day.actualOvertimeCost, 2)}` : '—'}
+                  <td className="px-3 py-2 text-right font-mono font-bold" style={{ color: hasActualOt && day.actualOvertimeCost > 0 ? '#f59e0b' : '#64748b' }}>
+                    {hasActualOt && day.actualOvertimeCost > 0 ? `SAR ${number(day.actualOvertimeCost, 2)}` : '—'}
                   </td>
                   <td className="px-3 py-2 text-right font-mono text-[11px]" style={{ color: variance >= 0 ? '#10b981' : '#f59e0b' }}>
-                    {day.overtimeRecommendedHours > 0 || day.actualOvertimeHours > 0
+                    {hasReqOt || hasActualOt
                       ? `${variance >= 0 ? '+' : ''}${number(variance, 1)}h`
                       : '—'}
                   </td>
