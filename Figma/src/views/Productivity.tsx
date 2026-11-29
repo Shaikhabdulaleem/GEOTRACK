@@ -45,23 +45,48 @@ function readableDate(value: string, includeYear = true): string {
   });
 }
 
+function computeTooltipPosition(element: HTMLElement | null): { left: number; top: number } | null {
+  const rect = element?.getBoundingClientRect();
+  if (!rect) return null;
+  const width = Math.min(380, window.innerWidth - 24);
+  const maxHeight = Math.min(360, window.innerHeight - 24);
+  const below = rect.bottom + 8;
+  return {
+    left: Math.min(Math.max(12, rect.left), window.innerWidth - width - 12),
+    top: below + maxHeight <= window.innerHeight - 12 ? below : Math.max(12, rect.top - maxHeight - 8),
+  };
+}
+
+function HoverInfoPortal({
+  tooltipId,
+  position,
+  children,
+}: {
+  tooltipId: string;
+  position: { left: number; top: number } | null;
+  children: React.ReactNode;
+}) {
+  if (!position) return null;
+  return createPortal(
+    <div
+      id={tooltipId}
+      role="tooltip"
+      className="fixed z-[100] max-h-[min(360px,calc(100vh-24px))] w-[min(380px,calc(100vw-24px))] overflow-y-auto rounded-xl border border-blue-400/40 bg-[#081424] p-3.5 text-left shadow-2xl"
+      style={{ left: position.left, top: position.top }}
+    >
+      {children}
+    </div>,
+    document.body,
+  );
+}
+
 function TransferDateCredit({ transferId, laborDate, workloadDates }: { transferId: string; laborDate: string; workloadDates: string[] }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
   const tooltipId = `transfer-date-credit-${transferId}`;
   const firstWorkloadDate = workloadDates[0];
 
-  const showTooltip = () => {
-    const rect = triggerRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const width = Math.min(380, window.innerWidth - 24);
-    const maxHeight = Math.min(360, window.innerHeight - 24);
-    const below = rect.bottom + 8;
-    setPosition({
-      left: Math.min(Math.max(12, rect.left), window.innerWidth - width - 12),
-      top: below + maxHeight <= window.innerHeight - 12 ? below : Math.max(12, rect.top - maxHeight - 8),
-    });
-  };
+  const showTooltip = () => setPosition(computeTooltipPosition(triggerRef.current));
 
   return (
     <>
@@ -87,38 +112,100 @@ function TransferDateCredit({ transferId, laborDate, workloadDates }: { transfer
         </span>
       </button>
 
-      {position && createPortal(
-        <div
-          id={tooltipId}
-          role="tooltip"
-          className="fixed z-[100] max-h-[min(360px,calc(100vh-24px))] w-[min(380px,calc(100vw-24px))] overflow-y-auto rounded-xl border border-blue-400/40 bg-[#081424] p-3.5 text-left shadow-2xl"
-          style={{ left: position.left, top: position.top }}
-        >
-          <div className="flex items-start gap-2.5">
-            <CalendarDays size={15} className="mt-0.5 shrink-0 text-blue-400" />
-            <div>
-              <div className="text-xs font-semibold text-white">Labor and workload date allocation</div>
-              <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
-                This employee worked the transferred hours on <strong className="text-white">{readableDate(laborDate)}</strong>.
-              </p>
-            </div>
+      <HoverInfoPortal tooltipId={tooltipId} position={position}>
+        <div className="flex items-start gap-2.5">
+          <CalendarDays size={15} className="mt-0.5 shrink-0 text-blue-400" />
+          <div>
+            <div className="text-xs font-semibold text-white">Labor and workload date allocation</div>
+            <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
+              This employee worked the transferred hours on <strong className="text-white">{readableDate(laborDate)}</strong>.
+            </p>
           </div>
-          <div className="mt-3 rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-3 py-2.5">
-            <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-300">Shipment workload credited</div>
-            {workloadDates.length > 0 ? (
-              <ul className="mt-1.5 space-y-1 text-[11px] text-slate-200">
-                {workloadDates.map(date => <li key={date}>• {readableDate(date)}</li>)}
-              </ul>
-            ) : (
-              <div className="mt-1.5 text-[11px] text-slate-400">No workload date was assigned.</div>
-            )}
+        </div>
+        <div className="mt-3 rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-3 py-2.5">
+          <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-300">Shipment workload credited</div>
+          {workloadDates.length > 0 ? (
+            <ul className="mt-1.5 space-y-1 text-[11px] text-slate-200">
+              {workloadDates.map(date => <li key={date}>• {readableDate(date)}</li>)}
+            </ul>
+          ) : (
+            <div className="mt-1.5 text-[11px] text-slate-400">No workload date was assigned.</div>
+          )}
+        </div>
+        <p className="mt-2.5 text-[10px] leading-relaxed text-slate-400">
+          Labor or overtime completed on the following day remains credited to the original shipment workload date.
+        </p>
+      </HoverInfoPortal>
+    </>
+  );
+}
+
+function DayLaborCreditSummary({
+  operationalDate,
+  laborDates,
+}: {
+  operationalDate: string;
+  laborDates: { date: string; allocationPercent: number; outputUnits: number }[];
+}) {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
+  const tooltipId = `day-labor-credit-${operationalDate}`;
+
+  if (laborDates.length === 0) return null;
+
+  const isSingleSameDay = laborDates.length === 1 && laborDates[0].date === operationalDate;
+  const summaryLabel = isSingleSameDay
+    ? 'Same-day labor'
+    : laborDates.length === 1
+      ? `Labor from ${shortDay(laborDates[0].date)}`
+      : `Labor from ${laborDates.length} dates`;
+
+  const showTooltip = () => setPosition(computeTooltipPosition(triggerRef.current));
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-describedby={position ? tooltipId : undefined}
+        onMouseEnter={showTooltip}
+        onMouseLeave={() => setPosition(null)}
+        onFocus={showTooltip}
+        onBlur={() => setPosition(null)}
+        className="group mt-1 inline-flex items-center gap-1 rounded-md border border-slate-700/70 bg-slate-800/50 px-1.5 py-0.5 text-[10px] font-normal text-slate-300 outline-none transition-colors hover:border-blue-400/50 hover:bg-blue-500/10 hover:text-white focus-visible:ring-2 focus-visible:ring-blue-400/70"
+      >
+        <span>{summaryLabel}</span>
+        <Info size={10} className="shrink-0 text-blue-300 opacity-75 group-hover:opacity-100" />
+      </button>
+
+      <HoverInfoPortal tooltipId={tooltipId} position={position}>
+        <div className="flex items-start gap-2.5">
+          <CalendarDays size={15} className="mt-0.5 shrink-0 text-blue-400" />
+          <div>
+            <div className="text-xs font-semibold text-white">Labor credited to this day&apos;s workload</div>
+            <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
+              Shipments received on <strong className="text-white">{readableDate(operationalDate)}</strong> were processed using labor from the following {laborDates.length === 1 ? 'date' : 'dates'}:
+            </p>
           </div>
-          <p className="mt-2.5 text-[10px] leading-relaxed text-slate-400">
-            Labor or overtime completed on the following day remains credited to the original shipment workload date.
-          </p>
-        </div>,
-        document.body,
-      )}
+        </div>
+        <div className="mt-3 rounded-lg border border-blue-500/20 bg-blue-500/5 px-3 py-2.5">
+          <div className="text-[10px] font-semibold uppercase tracking-wide text-blue-300">Credited labor breakdown</div>
+          <ul className="mt-1.5 space-y-1.5 text-[11px] text-slate-200">
+            {laborDates.map(item => (
+              <li key={item.date} className="leading-snug">
+                <span className="font-medium text-white">{readableDate(item.date)}</span>
+                <span className="text-slate-300">
+                  {' '}— {item.allocationPercent}% of that day&apos;s labor
+                  {item.outputUnits > 0 ? ` (${number(item.outputUnits)} units)` : ''}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <p className="mt-2.5 text-[10px] leading-relaxed text-slate-400">
+          When shipments from this operational date are completed on later days, the labor and overtime worked on those days are credited back here.
+        </p>
+      </HoverInfoPortal>
     </>
   );
 }
@@ -439,9 +526,9 @@ function OperationsDashboard({
                 : (day.actualOvertimeHours > 0 ? 100 : null);
               return (
                 <tr key={day.date} className="border-t" style={{ borderColor: '#1e3a5a' }}>
-                  <td className="px-3 py-2 text-white font-medium">
-                    <div className="flex items-center justify-between gap-1">
-                      <span>{shortDay(day.date)} <span style={{ color: '#64748b' }}>({day.date})</span></span>
+                  <td className="px-3 py-2 text-white font-medium whitespace-nowrap">
+                    <div className="flex items-center justify-between gap-2">
+                      <span>{shortDay(day.date)}</span>
                       {onOpenCalculator && day.received > 0 && (
                         <button
                           type="button"
@@ -453,9 +540,7 @@ function OperationsDashboard({
                         </button>
                       )}
                     </div>
-                    <div className="text-[10px] mt-1 font-mono" style={{ color: '#64748b' }}>
-                      Labor credited: {day.laborDates.map(item => `${item.date}${item.allocationPercent < 100 ? ` (${item.allocationPercent}%)` : ''}`).join(', ')}
-                    </div>
+                    <DayLaborCreditSummary operationalDate={day.date} laborDates={day.laborDates} />
                   </td>
                   <td className="px-3 py-2 text-center uppercase text-[10px] font-semibold" style={{ color: day.status === 'finalized' ? '#10b981' : day.status === 'draft' ? '#f59e0b' : '#64748b' }}>
                     {day.status}
