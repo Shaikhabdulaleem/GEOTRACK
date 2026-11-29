@@ -255,6 +255,25 @@ test('approved overtime uses approved minutes', () => {
   assert.equal(effectiveResult.status, 'approved');
   assert.equal(effectiveResult.effectiveMinutes, 132);
   assert.equal(effectiveResult.approvedMinutes, 132);
+
+  // Pending overtime MUST NOT be counted as approved (effectiveMinutes === 0)
+  const pendingOtRecord: OvertimeRecordRow = {
+    ...approvedOtRecord,
+    id: 'ot-alal-pending',
+    status: 'pending',
+    approved_minutes: null,
+    approved_by: null,
+    approved_at: null,
+  };
+  const pendingResult = getEffectiveApprovedOvertimeMinutes(
+    'emp-alal',
+    '2026-11-19',
+    [{ ...attendanceRecord, approval_status: 'pending' }],
+    [pendingOtRecord]
+  );
+  assert.equal(pendingResult.status, 'pending');
+  assert.equal(pendingResult.effectiveMinutes, 0);
+  assert.equal(pendingResult.requestedMinutes, 132);
 });
 
 test('Overtime tracking active DLP count breaks down into Own and 3PL', () => {

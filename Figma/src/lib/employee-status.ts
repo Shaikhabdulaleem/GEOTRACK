@@ -145,15 +145,7 @@ export function getEffectiveApprovedOvertimeMinutes(
   overtimeRecords: OvertimeRecordRow[],
 ): { effectiveMinutes: number; approvedMinutes: number; requestedMinutes: number; status: 'approved' | 'pending' | 'rejected' | 'none' } {
   const result = getApprovedOvertimeMinutes(employeeId, workDate, attendance, overtimeRecords);
-  let effectiveMinutes = 0;
-  if (result.status === 'approved') {
-    effectiveMinutes = result.approvedMinutes;
-  } else if (result.status === 'rejected') {
-    effectiveMinutes = 0;
-  } else {
-    // Before review ('pending' or 'none'), fallback to recorded/requested minutes
-    effectiveMinutes = result.requestedMinutes;
-  }
+  const effectiveMinutes = result.status === 'approved' ? result.approvedMinutes : 0;
   return { effectiveMinutes, ...result };
 }
 
