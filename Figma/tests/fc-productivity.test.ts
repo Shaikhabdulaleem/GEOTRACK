@@ -241,3 +241,77 @@ test('FC manpower dashboard computes per-employee capacity & OT allocations and 
   assert.equal(preview.regularCapacityHours, 18); // 16 base + 2h transfer in
   assert.equal(preview.overtimeHours, 2); // 20h needed - 18h regular
 });
+
+test('FC manpower dashboard deducts transferred-out regular hours and OT without double-counting', () => {
+  const workspace = {
+    department: { id: 'fc-dept', name: 'FC' },
+    standards: [
+      { id: 's1', activity_code: 'outbound_b2c', activity_name: 'Outbound B2C', volume_driver: 'outbound_b2c', units_per_worker: 100, target_uom: 'hour', is_active: true },
+    ],
+    manpowerDays: [
+      {
+        work_date: '2026-11-28', status: 'finalized', available_hours: 8,
+        inbound_quantity: 0, return_rto_quantity: 0, return_cir_quantity: 0,
+        outbound_b2c_quantity: 2000, outbound_b2b_quantity: 0, vas_quantity: 0, gift_wrap_quantity: 0, other_activity_quantity: 0,
+        b2c_orders: 0, b2b_orders: 0, closing_storage_quantity: 0,
+      },
+    ],
+    workforceDays: [
+      { workDate: '2026-11-28', ownDlp: 0, contractDlp: 3, nonDlp: 0, presentDlp: 3, absentDlp: 0, availableLaborHours: 24, activeRosterDlp: 3, source: 'active_roster' },
+    ],
+    employees: [
+      { id: 'e1', full_name: 'MD Anisur Rahman', employee_code: '3PL0431', employment_status: 'active', joining_date: '2026-01-01', job_title: 'Warehouse Associate' },
+      { id: 'e2', full_name: 'AlAmin', employee_code: '3PL0136', employment_status: 'active', joining_date: '2026-01-01', job_title: 'Warehouse Associate' },
+      { id: 'e3', full_name: 'Amir', employee_code: '3PL0133', employment_status: 'active', joining_date: '2026-01-01', job_title: 'Warehouse Associate' },
+    ],
+    employeeSettings: [
+      { employee_id: 'e1', labor_class: 'dlp', employment_source: '3pl', overtime_eligible: true, overtime_hourly_cost: 20 },
+      { employee_id: 'e2', labor_class: 'dlp', employment_source: '3pl', overtime_eligible: true, overtime_hourly_cost: 20 },
+      { employee_id: 'e3', labor_class: 'dlp', employment_source: '3pl', overtime_eligible: true, overtime_hourly_cost: 20 },
+    ],
+    settings: {
+      standard_hours_per_day: 8,
+      planned_absence_percent: 0,
+      max_overtime_hours_per_day: 4,
+      overtime_hourly_cost_own: 25,
+      overtime_hourly_cost_3pl: 20,
+    },
+    overtimeRecords: [
+      { employee_id: 'e1', work_date: '2026-11-28', overtime_minutes: 203, status: 'approved' },
+      { employee_id: 'e3', work_date: '2026-11-28', overtime_minutes: 209, status: 'approved' },
+    ],
+    transfers: [
+      {
+        id: 't1', employee_id: 'e1', from_department_id: 'fc-dept', to_department_id: 'mailroom-dept',
+        transfer_date: '2026-11-28', transferred_minutes: 203, overtime_minutes: 203, status: 'completed',
+        from_department: { name: 'FC' }, to_department: { name: 'Mailroom' }, reason: 'Backlog Clearance',
+      },
+      {
+        id: 't2', employee_id: 'e2', from_department_id: 'fc-dept', to_department_id: 'mailroom-dept',
+        transfer_date: '2026-11-28', transferred_minutes: 210, overtime_minutes: 0, status: 'completed',
+        from_department: { name: 'FC' }, to_department: { name: 'Mailroom' }, reason: 'Backlog Clearance',
+      },
+      {
+        id: 't3', employee_id: 'e3', from_department_id: 'fc-dept', to_department_id: 'mailroom-dept',
+        transfer_date: '2026-11-28', transferred_minutes: 210, overtime_minutes: 209, status: 'completed',
+        from_department: { name: 'FC' }, to_department: { name: 'Mailroom' }, reason: 'Backlog Clearance',
+      },
+    ],
+    week: null, packers: [], sellers: [], mappings: [], sellerSupplements: [], capacity: null, adhocTasks: [],
+  } as unknown as FcWorkspace;
+
+  const model = buildFcManpowerDashboard(workspace, 'all');
+  // Regular hours deducted: 0 (e1) + 3.5 (e2) + 1/60 (e3) = 211/60 = 3.5167h
+  assert.ok(Math.abs(model.totalTransferredOutHours - 211 / 60) < 0.001);
+  // OT hours deducted: (203 + 209) / 60 = 412/60 = 6.8667h
+  assert.ok(Math.abs(model.totalTransferredOutOtHours - 412 / 60) < 0.001);
+  assert.equal(model.totalTransferredOutCount, 3);
+  // Available labor hours = 24 - 211/60
+  assert.ok(Math.abs(model.availableLaborHours - (24 - 211 / 60)) < 0.001);
+  // Transferred-out OT is deducted from FC's OT Done so it isn't double-counted
+  assert.equal(model.actualOvertimeHours, 0);
+  // Per-employee regular hours reflect the deduction for AlAmin (8 - 3.5 = 4.5h)
+  const alAmin = model.overtimeAllocations.find(a => a.employeeId === 'e2');
+  assert.equal(alAmin?.regularHours, 4.5);
+  assert.equal(model.transferredLabor.length, 3);
+});

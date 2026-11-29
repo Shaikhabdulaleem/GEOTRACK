@@ -1,11 +1,11 @@
 import type { FcWorkspace } from '../services/fc-productivity.service';
-import type { FcActivityStandardRow, FcDailyManpowerProductivityRow } from '../types/database';
+import type { EmployeeProfileRow, EmployeeTransferItem, FcActivityStandardRow, FcDailyManpowerProductivityRow, ResolvedScheduleRow } from '../types/database.ts';
 import {
   getEffectiveApprovedOvertimeMinutes,
   getOffDayOvertimeHours,
   isEmployeeActiveOnDate,
 } from './employee-status.ts';
-import type { EmployeeProfileRow, ResolvedScheduleRow } from '../types/database.ts';
+import { calculateTransferDuration } from './transfer-model.ts';
 
 export interface FcEmployeeMetric {
   key: string; employeeId: string | null; employeeName: string; packerLabels: string[];
@@ -185,6 +185,22 @@ export interface FcClientVolumeSummary {
   b2bUpt: number | null;
 }
 
+export interface FcTransferredLaborRecord {
+  id: string;
+  employeeId: string;
+  employeeName: string;
+  employeeCode: string;
+  fromDepartmentName: string;
+  toDepartmentName: string;
+  date: string;
+  regularHours: number;
+  overtimeHours: number;
+  totalHours: number;
+  status: string;
+  reason: string | null;
+  role: 'incoming' | 'outgoing';
+}
+
 export interface FcManpowerDayModel {
   date: string; status: 'draft' | 'finalized';
   inbound: number; outbound: number; returns: number; vas: number; throughput: number;
@@ -192,6 +208,9 @@ export interface FcManpowerDayModel {
   ownDlp: number; contractDlp: number; presentDlp: number; absentDlp: number;
   availableHours: number; requiredLaborHours: number; availableLaborHours: number;
   transferredInHours: number; transferredOutHours: number;
+  transferredInOtHours: number; transferredOutOtHours: number;
+  transferredInCount: number; transferredOutCount: number;
+  transferredOutWorkers: Array<{ employeeName: string; employeeCode: string; toDepartmentName: string; regularHours: number; overtimeHours: number }>;
   regularUnitsCapacity: number; unmetUnits: number;
   overtimeRecommendedHours: number; overtimeRecommendedCost: number; otRequiredPerPerson: number;
   overtimeCapacityHours: number; uncoveredHours: number; additional3pl: number;
@@ -212,6 +231,9 @@ export interface FcManpowerDashboardModel {
   eligibleDlpCount: number; scheduledDlpCount: number;
   requiredLaborHours: number; availableLaborHours: number;
   totalTransferredInHours: number; totalTransferredOutHours: number;
+  totalTransferredInOtHours: number; totalTransferredOutOtHours: number;
+  totalTransferredInCount: number; totalTransferredOutCount: number;
+  transferredLabor: FcTransferredLaborRecord[];
   totalRegularUnitsCapacity: number; totalUnmetUnits: number;
   overtimeRecommendedHours: number; overtimeRecommendedCost: number; averageOtRequiredPerPerson: number;
   overtimeCapacityHours: number; uncoveredHours: number; peakAdditional3pl: number;
@@ -258,6 +280,57 @@ function netScheduleHours(schedule: ResolvedScheduleRow | undefined, fallbackHou
   let minutes = endHour * 60 + endMinute - (startHour * 60 + startMinute);
   if (schedule.crosses_midnight || minutes <= 0) minutes += 24 * 60;
   return Math.max(0, minutes - (schedule.break_minutes ?? 0)) / 60;
+}
+
+function riyadhToday(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Riyadh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+function resolveFcTransferSplit(
+  t: EmployeeTransferItem,
+  workspace: FcWorkspace,
+  today: string,
+): { regHours: number; otHours: number; totalHours: number } {
+  const rawNetMin = (t.status === 'completed' || (t.transferred_minutes || 0) > 0)
+    ? (t.transferred_minutes || 0)
+    : (t.transfer_date === today && t.start_time ? calculateTransferDuration(t.start_time, null, t.break_minutes).netMinutes : 0);
+
+  if (rawNetMin <= 0) return { regHours: 0, otHours: 0, totalHours: 0 };
+
+  let otMin = 0;
+  if ((t.overtime_minutes || 0) > 0) {
+    otMin = Math.min(rawNetMin, t.overtime_minutes || 0);
+  } else {
+    const attendance = workspace.attendance ?? [];
+    const overtimeRecords = workspace.overtimeRecords ?? [];
+    const offDayComps = workspace.offDayCompensations ?? [];
+    const { approvedMinutes, status } = getEffectiveApprovedOvertimeMinutes(
+      t.employee_id,
+      t.transfer_date,
+      attendance,
+      overtimeRecords,
+    );
+    const sched = workspace.schedules?.[t.employee_id]?.find(row => row.work_date === t.transfer_date);
+    const schedHours = netScheduleHours(sched, workspace.settings?.standard_hours_per_day ?? 8);
+    const workedHours = attendance
+      .filter(a => a.employee_id === t.employee_id && a.attendance_date === t.transfer_date)
+      .reduce((sum, a) => sum + (a.worked_minutes || 0) / 60, 0);
+    const offDayOtMin = Math.round(getOffDayOvertimeHours(t.employee_id, t.transfer_date, offDayComps, schedHours, workedHours) * 60);
+    const approvedOtMin = status === 'approved' ? approvedMinutes : 0;
+    otMin = Math.min(rawNetMin, Math.max(approvedOtMin, offDayOtMin));
+  }
+
+  const regMin = Math.max(0, rawNetMin - otMin);
+  return {
+    regHours: regMin / 60,
+    otHours: otMin / 60,
+    totalHours: rawNetMin / 60,
+  };
 }
 
 function scopeManpowerDay(day: FcDailyManpowerProductivityRow, channelFilter: FcChannelFilter): FcDailyManpowerProductivityRow {
@@ -355,21 +428,103 @@ export function buildFcManpowerDashboard(workspace: FcWorkspace, channelFilter: 
   });
 
   const fcDeptId = workspace.department?.id;
-  const transferHoursByDate = new Map<string, { inHours: number; outHours: number }>();
+  const today = riyadhToday();
+  const deductOtEntry = (date: string, empId: string, hours: number) => {
+    if (hours <= 0) return;
+    const dayMap = overtimeByDateAndEmp.get(date);
+    if (!dayMap) return;
+    const prev = dayMap.get(empId);
+    if (!prev) return;
+    const remaining = prev.hours - hours;
+    if (remaining <= 0.001) {
+      dayMap.delete(empId);
+    } else {
+      dayMap.set(empId, { ...prev, hours: remaining });
+    }
+  };
+
+  type DayTransferInfo = {
+    inHours: number;
+    outHours: number;
+    inOtHours: number;
+    outOtHours: number;
+    inEmpIds: Set<string>;
+    outEmpIds: Set<string>;
+    outWorkers: Array<{ employeeName: string; employeeCode: string; toDepartmentName: string; regularHours: number; overtimeHours: number }>;
+  };
+  const transferHoursByDate = new Map<string, DayTransferInfo>();
+  const outRegByDateAndEmp = new Map<string, Map<string, number>>();
+  const transferredLabor: FcTransferredLaborRecord[] = [];
+  const totalInEmpIds = new Set<string>();
+  const totalOutEmpIds = new Set<string>();
+
   (workspace.transfers ?? []).forEach(t => {
     if (t.status === 'cancelled') return;
     const isIntoFc = t.to_department_id === fcDeptId || t.to_department?.name?.toUpperCase() === 'FC';
     const isOutOfFc = t.from_department_id === fcDeptId || t.from_department?.name?.toUpperCase() === 'FC';
-    const entry = transferHoursByDate.get(t.transfer_date) ?? { inHours: 0, outHours: 0 };
+    if (!isIntoFc && !isOutOfFc) return;
+
+    const split = resolveFcTransferSplit(t, workspace, today);
+    const entry = transferHoursByDate.get(t.transfer_date) ?? {
+      inHours: 0,
+      outHours: 0,
+      inOtHours: 0,
+      outOtHours: 0,
+      inEmpIds: new Set<string>(),
+      outEmpIds: new Set<string>(),
+      outWorkers: [],
+    };
+
+    const empProfile = empById.get(t.employee_id);
+    const employeeName = t.employee?.full_name || empProfile?.full_name || 'Transferred Employee';
+    const employeeCode = t.employee?.employee_code || empProfile?.employee_code || '';
+
     if (isIntoFc) {
-      entry.inHours += (t.transferred_minutes || 0) / 60;
-      if ((t.overtime_minutes || 0) > 0) {
-        addOtEntry(t.transfer_date, t.employee_id, (t.overtime_minutes || 0) / 60, 'transfer');
+      entry.inHours += split.regHours;
+      entry.inOtHours += split.otHours;
+      entry.inEmpIds.add(t.employee_id);
+      totalInEmpIds.add(t.employee_id);
+      if (split.otHours > 0) {
+        addOtEntry(t.transfer_date, t.employee_id, split.otHours, 'transfer');
       }
     } else if (isOutOfFc) {
-      entry.outHours += (t.transferred_minutes || 0) / 60;
+      entry.outHours += split.regHours;
+      entry.outOtHours += split.otHours;
+      entry.outEmpIds.add(t.employee_id);
+      totalOutEmpIds.add(t.employee_id);
+      entry.outWorkers.push({
+        employeeName,
+        employeeCode,
+        toDepartmentName: t.to_department?.name || 'Department',
+        regularHours: Math.round(split.regHours * 100) / 100,
+        overtimeHours: Math.round(split.otHours * 100) / 100,
+      });
+      if (split.regHours > 0) {
+        if (!outRegByDateAndEmp.has(t.transfer_date)) outRegByDateAndEmp.set(t.transfer_date, new Map());
+        const empMap = outRegByDateAndEmp.get(t.transfer_date)!;
+        empMap.set(t.employee_id, (empMap.get(t.employee_id) ?? 0) + split.regHours);
+      }
+      if (split.otHours > 0) {
+        deductOtEntry(t.transfer_date, t.employee_id, split.otHours);
+      }
     }
     transferHoursByDate.set(t.transfer_date, entry);
+
+    transferredLabor.push({
+      id: t.id,
+      employeeId: t.employee_id,
+      employeeName,
+      employeeCode,
+      fromDepartmentName: t.from_department?.name || 'FC',
+      toDepartmentName: t.to_department?.name || 'Department',
+      date: t.transfer_date,
+      regularHours: Math.round(split.regHours * 100) / 100,
+      overtimeHours: Math.round(split.otHours * 100) / 100,
+      totalHours: Math.round(split.totalHours * 100) / 100,
+      status: t.status,
+      reason: t.reason,
+      role: isIntoFc ? 'incoming' : 'outgoing',
+    });
   });
 
   const draftDates = scopedDays
@@ -395,7 +550,15 @@ export function buildFcManpowerDashboard(workspace: FcWorkspace, channelFilter: 
     const actualDlp = ownDlp + contractDlp;
     const presentDlp = workforce?.presentDlp ?? 0;
     const absentDlp = workforce?.absentDlp ?? 0;
-    const dayTransfers = transferHoursByDate.get(day.work_date) ?? { inHours: 0, outHours: 0 };
+    const dayTransfers = transferHoursByDate.get(day.work_date) ?? {
+      inHours: 0,
+      outHours: 0,
+      inOtHours: 0,
+      outOtHours: 0,
+      inEmpIds: new Set<string>(),
+      outEmpIds: new Set<string>(),
+      outWorkers: [],
+    };
     const baseAvailableLaborHours = workforce?.availableLaborHours ?? 0;
     const availableLaborHours = Math.max(0, baseAvailableLaborHours + dayTransfers.inHours - dayTransfers.outHours);
     const requiredLaborHours = totalRequiredDlp * day.available_hours;
@@ -425,11 +588,16 @@ export function buildFcManpowerDashboard(workspace: FcWorkspace, channelFilter: 
       }))
       .filter(({ sched }) => !hasConfiguredDaySchedule || sched?.state === 'working');
 
-    const empDayRegHours = dayScheduledEmployees.map(({ emp, sched, setting }) => ({
-      id: emp.id,
-      eligible: setting?.overtime_eligible ?? true,
-      regHours: hasConfiguredDaySchedule ? netScheduleHours(sched, day.available_hours) : day.available_hours,
-    }));
+    const dayOutRegMap = outRegByDateAndEmp.get(day.work_date);
+    const empDayRegHours = dayScheduledEmployees.map(({ emp, sched, setting }) => {
+      const baseReg = hasConfiguredDaySchedule ? netScheduleHours(sched, day.available_hours) : day.available_hours;
+      const deducted = dayOutRegMap?.get(emp.id) ?? 0;
+      return {
+        id: emp.id,
+        eligible: setting?.overtime_eligible ?? true,
+        regHours: Math.max(0, baseReg - deducted),
+      };
+    });
 
     const shortageHours = Math.max(0, requiredLaborHours - availableLaborHours);
     const eligibleForOt = empDayRegHours.filter(item => item.eligible);
@@ -504,6 +672,11 @@ export function buildFcManpowerDashboard(workspace: FcWorkspace, channelFilter: 
       availableLaborHours,
       transferredInHours: dayTransfers.inHours,
       transferredOutHours: dayTransfers.outHours,
+      transferredInOtHours: dayTransfers.inOtHours,
+      transferredOutOtHours: dayTransfers.outOtHours,
+      transferredInCount: dayTransfers.inEmpIds.size,
+      transferredOutCount: dayTransfers.outEmpIds.size,
+      transferredOutWorkers: dayTransfers.outWorkers,
       regularUnitsCapacity,
       unmetUnits,
       overtimeRecommendedHours,
@@ -681,6 +854,11 @@ export function buildFcManpowerDashboard(workspace: FcWorkspace, channelFilter: 
     availableLaborHours: sum('availableLaborHours'),
     totalTransferredInHours: sum('transferredInHours'),
     totalTransferredOutHours: sum('transferredOutHours'),
+    totalTransferredInOtHours: sum('transferredInOtHours'),
+    totalTransferredOutOtHours: sum('transferredOutOtHours'),
+    totalTransferredInCount: totalInEmpIds.size,
+    totalTransferredOutCount: totalOutEmpIds.size,
+    transferredLabor,
     totalRegularUnitsCapacity: sum('regularUnitsCapacity'),
     totalUnmetUnits: sum('unmetUnits'),
     overtimeRecommendedHours,
@@ -762,14 +940,17 @@ export function buildFcDayPreview(
 
   const wf = (workspace.workforceDays ?? []).find(w => w.workDate === workDate);
   const fcDeptId = workspace.department?.id;
+  const today = riyadhToday();
   let transfersInHours = 0;
   let transfersOutHours = 0;
   (workspace.transfers ?? []).forEach(t => {
     if (t.status === 'cancelled' || t.transfer_date !== workDate) return;
     const isIntoFc = t.to_department_id === fcDeptId || t.to_department?.name?.toUpperCase() === 'FC';
     const isOutOfFc = t.from_department_id === fcDeptId || t.from_department?.name?.toUpperCase() === 'FC';
-    if (isIntoFc) transfersInHours += (t.transferred_minutes || 0) / 60;
-    else if (isOutOfFc) transfersOutHours += (t.transferred_minutes || 0) / 60;
+    if (!isIntoFc && !isOutOfFc) return;
+    const split = resolveFcTransferSplit(t, workspace, today);
+    if (isIntoFc) transfersInHours += split.regHours;
+    else if (isOutOfFc) transfersOutHours += split.regHours;
   });
 
   const activeDlpCount = (workspace.employees ?? []).filter(emp => {

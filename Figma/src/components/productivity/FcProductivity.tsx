@@ -65,7 +65,7 @@ function ManpowerDashboard({ workspace, channelFilter = 'all', onOpenCalculator 
       <Metric
         label="Regular Hours Capacity"
         value={`${n(model.totalRegularUnitsCapacity)} units`}
-        detail={`Can do with regular hours (${model.throughput > 0 ? Math.round((model.totalRegularUnitsCapacity / model.throughput) * 100) : 100}% of throughput) · ${n(model.availableLaborHours, 1)}h labor`}
+        detail={`Can do with regular hours (${model.throughput > 0 ? Math.round((model.totalRegularUnitsCapacity / model.throughput) * 100) : 100}%) · ${n(model.availableLaborHours, 1)}h labor${model.totalTransferredOutHours > 0 ? ` (-${n(model.totalTransferredOutHours, 1)}h transferred out)` : ''}${model.totalTransferredInHours > 0 ? ` (+${n(model.totalTransferredInHours, 1)}h transferred in)` : ''}`}
         color="#3b82f6"
       />
       <Metric
@@ -92,7 +92,7 @@ function ManpowerDashboard({ workspace, channelFilter = 'all', onOpenCalculator 
       <Metric
         label="Actual OT (Done)"
         value={`${n(model.actualOvertimeHours, 1)}h`}
-        detail={`Approved cost: SAR ${n(model.actualOvertimeCost, 2)}`}
+        detail={`Approved cost: SAR ${n(model.actualOvertimeCost, 2)}${model.totalTransferredOutOtHours > 0 ? ` · -${n(model.totalTransferredOutOtHours, 1)}h OT transferred out` : ''}`}
         color="#10b981"
       />
       <Metric
@@ -117,7 +117,7 @@ function ManpowerDashboard({ workspace, channelFilter = 'all', onOpenCalculator 
           ['3PL / Contract DLP', `${model.rosterContractDlpCount} (${n(model.contractDlp, 1)} DLP-days)`, '#8b5cf6'],
           ['Present vs Scheduled (DLP-days)', `${n(model.totalPresentDlp)} present · ${n(model.totalAbsentDlp)} absent`, model.totalAbsentDlp > 0 ? '#f59e0b' : '#10b981'],
           ['Managers / Non-DLP (Indirect)', `${model.rosterNonDlpCount} (${(model.indirectToDirectRatio * 100).toFixed(0)}% of DLP)`, '#64748b'],
-          ['Transfers (In / Out)', `+${n(model.totalTransferredInHours, 1)}h / -${n(model.totalTransferredOutHours, 1)}h`, model.totalTransferredInHours - model.totalTransferredOutHours >= 0 ? '#10b981' : '#f59e0b'],
+          ['Transfers (In / Out)', `+${n(model.totalTransferredInHours, 1)}h / -${n(model.totalTransferredOutHours, 1)}h reg${model.totalTransferredOutOtHours > 0 ? ` (-${n(model.totalTransferredOutOtHours, 1)}h OT)` : ''}`, model.totalTransferredInHours - model.totalTransferredOutHours >= 0 && model.totalTransferredOutOtHours === 0 ? '#10b981' : '#f59e0b'],
           ['Regular capacity (volume)', `${n(model.totalRegularUnitsCapacity)} units (${model.throughput > 0 ? Math.round((model.totalRegularUnitsCapacity / model.throughput) * 100) : 100}%)`, '#3b82f6'],
           ['Workload utilization', utilization == null ? 'n.a.' : `${n(utilization)}%`, utilization != null && utilization > 100 ? '#ef4444' : '#10b981'],
           [shortageHours > 0 ? 'Capacity shortage' : 'Surplus capacity', `${n(shortageHours || surplusHours, 1)}h`, shortageHours > 0 ? '#ef4444' : '#10b981'],
@@ -224,10 +224,26 @@ function ManpowerDashboard({ workspace, channelFilter = 'all', onOpenCalculator 
               </div>
             </div>
           </div>
+          {(model.totalTransferredOutHours > 0 || model.totalTransferredOutOtHours > 0) && (
+            <div className="px-3 py-1.5 rounded-lg flex items-center gap-1.5" style={{ background: 'rgba(245, 158, 11, 0.12)', border: '1px solid rgba(245, 158, 11, 0.35)' }}>
+              <ArrowLeftRight size={12} className="text-amber-400" />
+              <span className="text-slate-300">Transferred Out: </span>
+              <strong className="font-mono text-amber-300">-{n(model.totalTransferredOutHours, 1)}h reg</strong>
+              {model.totalTransferredOutOtHours > 0 && (
+                <span className="text-[10px] font-mono text-cyan-300">(-{n(model.totalTransferredOutOtHours, 1)}h OT)</span>
+              )}
+              <span className="text-[10px] font-mono text-amber-200">({model.totalTransferredOutCount} {model.totalTransferredOutCount === 1 ? 'worker' : 'workers'})</span>
+            </div>
+          )}
           <div className="px-3 py-1.5 rounded-lg" style={{ background: '#122338', border: '1px solid #1e3a5a' }}>
             <span style={{ color: '#94a3b8' }}>Regular Capacity: </span>
             <strong className="font-mono text-white">{n(model.totalRegularUnitsCapacity)} units</strong>
             <span className="text-[10px] font-mono ml-1" style={{ color: '#93c5fd' }}>({n(model.availableLaborHours, 1)}h)</span>
+            {model.totalTransferredOutHours > 0 && (
+              <span className="text-[10px] font-mono ml-1.5 text-amber-300">
+                (-{n(model.totalTransferredOutHours, 1)}h transferred out)
+              </span>
+            )}
           </div>
           <div className="px-3 py-1.5 rounded-lg" style={{ background: '#122338', border: '1px solid #1e3a5a' }}>
             <span style={{ color: '#94a3b8' }}>OT Required: </span>
@@ -312,24 +328,60 @@ function ManpowerDashboard({ workspace, channelFilter = 'all', onOpenCalculator 
                     {day.status}
                   </td>
                   <td className="px-3 py-2 text-center">
-                    <span className="px-2 py-0.5 rounded text-[11px] font-mono" style={{ background: 'rgba(59, 130, 246, 0.08)', border: '1px solid rgba(59, 130, 246, 0.25)', color: '#93c5fd' }}>
-                      {day.actualDlp} ({day.ownDlp} Own · {day.contractDlp} 3PL)
-                    </span>
+                    <div className="inline-flex items-center gap-1 justify-center">
+                      <span className="px-2 py-0.5 rounded text-[11px] font-mono" style={{ background: 'rgba(59, 130, 246, 0.08)', border: '1px solid rgba(59, 130, 246, 0.25)', color: '#93c5fd' }}>
+                        {day.actualDlp} ({day.ownDlp} Own · {day.contractDlp} 3PL)
+                      </span>
+                      {day.transferredOutCount > 0 && (
+                        <div className="relative group inline-flex items-center">
+                          <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 cursor-help">
+                            -{day.transferredOutCount} transfer
+                          </span>
+                          <div className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 hidden group-hover:flex flex-col z-30 w-64 text-left">
+                            <div className="p-2.5 rounded-lg shadow-xl text-[11px] font-sans text-white border space-y-1.5" style={{ background: '#0b1623', borderColor: '#f59e0b' }}>
+                              <div className="font-semibold text-amber-300 border-b pb-1 flex justify-between" style={{ borderColor: '#1e3a5a' }}>
+                                <span>Transferred Out: -{day.transferredOutCount} ({n(day.transferredOutHours, 1)}h reg{day.transferredOutOtHours > 0 ? `, -${n(day.transferredOutOtHours, 1)}h OT` : ''})</span>
+                              </div>
+                              {day.transferredOutWorkers.map((w, idx) => (
+                                <div key={idx} className="flex justify-between text-[10px]">
+                                  <span className="text-slate-200">{w.employeeName} → {w.toDepartmentName}</span>
+                                  <span className="font-mono text-amber-300">-{w.regularHours}h{w.overtimeHours > 0 ? ` (-${w.overtimeHours}h OT)` : ''}</span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
                     <div className="text-[10px] font-mono mt-0.5" style={{ color: day.absentDlp > 0 ? '#f59e0b' : '#10b981' }}>
                       {day.presentDlp} present · {day.absentDlp} absent
                     </div>
                   </td>
                   <td className="px-3 py-2 text-right font-mono text-white">{n(day.throughput)}</td>
                   <td className="px-3 py-2 text-right font-mono" style={{ color: '#93c5fd' }}>
-                    {n(day.regularUnitsCapacity)} <span className="text-[10px]" style={{ color: '#64748b' }}>({n(day.availableLaborHours, 1)}h)</span>
+                    <div>
+                      {n(day.regularUnitsCapacity)} <span className="text-[10px]" style={{ color: '#64748b' }}>({n(day.availableLaborHours, 1)}h)</span>
+                    </div>
+                    {day.transferredOutHours > 0 && (
+                      <div className="text-[10px] font-mono text-amber-300">
+                        -{n(day.transferredOutHours, 1)}h transferred out
+                      </div>
+                    )}
                   </td>
                   <td className="px-3 py-2 text-right font-mono">{n(day.requiredLaborHours, 1)}h</td>
                   <td className="px-3 py-2 text-right font-mono" style={{ color: '#8b5cf6' }}>{n(day.overtimeRecommendedHours, 1)}h</td>
                   <td className="px-3 py-2 text-right font-mono" style={{ color: day.otRequiredPerPerson > maxOtPerDay ? '#ef4444' : '#c4b5fd' }}>{n(day.otRequiredPerPerson, 1)}h</td>
                   <td className="px-3 py-2 text-right font-mono" style={{ color: '#94a3b8' }}>SAR {n(day.overtimeRecommendedCost, 2)}</td>
                   <td className="px-3 py-2 text-right font-mono font-semibold" style={{ color: '#10b981' }}>
-                    {n(day.actualOvertimeHours, 1)}h
-                    {day.approvedOtEmployees > 0 && <span className="text-[10px] ml-1" style={{ color: '#6ee7b7' }}>({day.approvedOtEmployees})</span>}
+                    <div>
+                      {n(day.actualOvertimeHours, 1)}h
+                      {day.approvedOtEmployees > 0 && <span className="text-[10px] ml-1" style={{ color: '#6ee7b7' }}>({day.approvedOtEmployees})</span>}
+                    </div>
+                    {day.transferredOutOtHours > 0 && (
+                      <div className="text-[10px] font-mono text-cyan-300">
+                        -{n(day.transferredOutOtHours, 1)}h transfer OT
+                      </div>
+                    )}
                   </td>
                   <td className="px-3 py-2 text-right font-mono" style={{ color: '#f59e0b' }}>SAR {n(day.actualOvertimeCost, 2)}</td>
                   <td className="px-3 py-2 text-right font-mono" style={{ color: variance >= 0 ? '#10b981' : '#f59e0b' }}>
@@ -540,56 +592,92 @@ function ManpowerDashboard({ workspace, channelFilter = 'all', onOpenCalculator 
       </div>
     </div>
 
-    {(workspace.transfers ?? []).filter(t => t.status !== 'cancelled').length > 0 && (
+    {model.transferredLabor.length > 0 && (
       <div className="rounded-xl overflow-hidden" style={panel}>
         <div className="px-4 py-3 flex items-center justify-between border-b" style={{ borderColor: '#1e3a5a' }}>
           <div className="flex items-center gap-2">
-            <span className="p-1.5 rounded-lg bg-cyan-500/20 text-cyan-400">
+            <span className="p-1.5 rounded-lg bg-amber-500/20 text-amber-400">
               <ArrowLeftRight size={14} />
             </span>
             <div>
               <div className="font-semibold text-white text-sm">FC Workforce Inter-Department Transfers</div>
               <div className="text-xs" style={{ color: '#64748b' }}>
-                FC employees transferred to/from Mailroom or other operations during this period
+                FC employees transferred to/from Mailroom or other operations — regular capacity &amp; OT deducted from FC
               </div>
             </div>
           </div>
           <div className="text-xs font-mono">
-            <span style={{ color: '#94a3b8' }}>In: </span>
-            <strong className="text-emerald-400">+{n(model.totalTransferredInHours, 1)}h</strong>
-            <span className="mx-1.5" style={{ color: '#475569' }}>·</span>
+            {model.totalTransferredInHours > 0 && (
+              <>
+                <span style={{ color: '#94a3b8' }}>In: </span>
+                <strong className="text-emerald-400">+{n(model.totalTransferredInHours, 1)}h</strong>
+                <span className="mx-1.5" style={{ color: '#475569' }}>·</span>
+              </>
+            )}
             <span style={{ color: '#94a3b8' }}>Out: </span>
-            <strong className="text-cyan-400">-{n(model.totalTransferredOutHours, 1)}h</strong>
+            <strong className="text-amber-400">-{n(model.totalTransferredOutHours, 1)}h reg</strong>
+            {model.totalTransferredOutOtHours > 0 && (
+              <span className="text-cyan-400 ml-1">(-{n(model.totalTransferredOutOtHours, 1)}h OT)</span>
+            )}
+            <span className="ml-1.5 text-slate-400">({model.totalTransferredOutCount} {model.totalTransferredOutCount === 1 ? 'worker' : 'workers'})</span>
           </div>
         </div>
-        <table className="w-full text-xs">
-          <thead>
-            <tr style={{ background: '#122338', color: '#64748b' }}>
-              <th className="text-left px-4 py-2">Employee</th>
-              <th className="text-left px-4 py-2">From → To</th>
-              <th className="text-left px-4 py-2">Date</th>
-              <th className="text-right px-4 py-2">Transferred Hours</th>
-              <th className="text-right px-4 py-2">Overtime</th>
-              <th className="text-center px-4 py-2">Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(workspace.transfers ?? []).filter(t => t.status !== 'cancelled').map(t => (
-              <tr key={t.id} className="border-t" style={{ borderColor: '#1e3a5a' }}>
-                <td className="px-4 py-2 text-white font-medium">{t.employee?.full_name || 'Transferred Employee'} ({t.employee?.employee_code || ''})</td>
-                <td className="px-4 py-2 font-semibold text-emerald-300">{t.from_department?.name || 'FC'} → {t.to_department?.name || 'Department'}</td>
-                <td className="px-4 py-2 font-mono text-slate-300">{t.transfer_date}</td>
-                <td className="px-4 py-2 text-right font-mono font-bold text-white">{Math.round((t.transferred_minutes / 60) * 100) / 100}h</td>
-                <td className="px-4 py-2 text-right font-mono text-amber-300">{(t.overtime_minutes || 0) > 0 ? `+${Math.round(((t.overtime_minutes || 0) / 60) * 100) / 100}h OT` : '—'}</td>
-                <td className="px-4 py-2 text-center">
-                  <span className="px-2 py-0.5 rounded text-[10px] font-semibold uppercase" style={{ background: 'rgba(6,182,212,.15)', color: '#67e8f9' }}>
-                    {t.status}
-                  </span>
-                </td>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead>
+              <tr style={{ background: '#122338', color: '#64748b' }}>
+                <th className="text-left px-4 py-2">Employee</th>
+                <th className="text-left px-4 py-2">From → To</th>
+                <th className="text-center px-4 py-2">Impact on FC</th>
+                <th className="text-left px-4 py-2">Date</th>
+                <th className="text-right px-4 py-2">Regular Hrs</th>
+                <th className="text-right px-4 py-2">Overtime Hrs</th>
+                <th className="text-right px-4 py-2">Total Hours</th>
+                <th className="text-center px-4 py-2">Status</th>
+                <th className="text-left px-4 py-2">Reason</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {model.transferredLabor.map(item => (
+                <tr key={item.id} className="border-t" style={{ borderColor: '#1e3a5a' }}>
+                  <td className="px-4 py-2 text-white font-medium">
+                    {item.employeeName} {item.employeeCode ? `(${item.employeeCode})` : ''}
+                  </td>
+                  <td className="px-4 py-2 font-semibold">
+                    <span className="text-blue-300">{item.fromDepartmentName}</span>
+                    <span className="mx-1 text-slate-500">→</span>
+                    <span className="text-emerald-300">{item.toDepartmentName}</span>
+                  </td>
+                  <td className="px-4 py-2 text-center">
+                    {item.role === 'outgoing' ? (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/25">
+                        -{item.regularHours}h Capacity Deducted
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">
+                        +{item.regularHours}h Capacity Added
+                      </span>
+                    )}
+                  </td>
+                  <td className="px-4 py-2 font-mono text-slate-300">{shortDay(item.date)}</td>
+                  <td className="px-4 py-2 text-right font-mono text-white">
+                    {item.role === 'outgoing' && item.regularHours > 0 ? `-${item.regularHours}h` : `${item.regularHours}h`}
+                  </td>
+                  <td className="px-4 py-2 text-right font-mono text-amber-300">
+                    {item.overtimeHours > 0 ? `${item.role === 'outgoing' ? '-' : '+'}${item.overtimeHours}h OT` : '—'}
+                  </td>
+                  <td className="px-4 py-2 text-right font-mono font-bold text-cyan-300">{item.totalHours}h</td>
+                  <td className="px-4 py-2 text-center">
+                    <span className="px-2 py-0.5 rounded text-[10px] font-semibold uppercase" style={{ background: 'rgba(16,185,129,.15)', color: '#6ee7b7' }}>
+                      {item.status}
+                    </span>
+                  </td>
+                  <td className="px-4 py-2 text-slate-400">{item.reason || '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
     )}
   </div>;
