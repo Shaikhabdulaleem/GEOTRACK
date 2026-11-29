@@ -1,8 +1,15 @@
 import { getSupabaseClient } from '../lib/supabase';
 import { executeQuery } from './database.service';
+import { payrollService } from './payroll.service';
 import { shiftService } from './shift.service';
 import { transferService, calculateTransferDuration } from './transfer.service';
 import { buildOperationalLaborAllocations } from '../lib/mailroom-operational-cycle';
+import {
+  computeDayCostBreakdown,
+  getEmployeeDailySalary,
+  type MailroomConsumableCostItem,
+} from '../lib/mailroom-cost-model';
+export { getEmployeeDailySalary, type MailroomConsumableCostItem };
 import {
   isEmployeeActiveOnDate,
   getApprovedOvertimeMinutes,
@@ -24,12 +31,16 @@ export {
 import type {
   AttendanceRecordRow,
   DepartmentRow,
+  EmployeeCompensationRow,
   EmployeeProfileRow,
   EmployeeTransferItem,
   Json,
   MailroomActivityRow,
   MailroomClientActivityRow,
   MailroomClientRow,
+  MailroomConsumableBillingBasis,
+  MailroomConsumableRow,
+  MailroomDailyConsumableRow,
   MailroomDailyDspAllocationRow,
   MailroomDailyEntryRow,
   MailroomDailyEntryStatus,
@@ -39,6 +50,7 @@ import type {
   MailroomEmployeeSettingsRow,
   MailroomProductivitySettingsRow,
   OvertimeRecordRow,
+  PayrollSettingsRow,
   ProductivityRecordRow,
   ResolvedScheduleRow,
   ShiftRow,
@@ -69,6 +81,11 @@ export interface MailroomDailyDspInput {
   allocated_units: number;
 }
 
+export interface MailroomDailyConsumableInput {
+  consumable_id: string;
+  quantity: number;
+}
+
 export interface MailroomDailyInput {
   workDate: string;
   status: MailroomDailyEntryStatus;
@@ -78,6 +95,7 @@ export interface MailroomDailyInput {
   dspAllocations: MailroomDailyDspInput[];
   notes: string;
   turnaroundMetrics?: MailroomTurnaroundMetricInput[];
+  consumables?: MailroomDailyConsumableInput[];
 }
 
 export interface MailroomTurnaroundMetricInput {
@@ -129,6 +147,10 @@ export interface MailroomWorkspace {
   offDayCompensations?: OffDayCompensationRecord[];
   transfers?: EmployeeTransferItem[];
   shifts?: ShiftRow[];
+  consumables?: MailroomConsumableRow[];
+  dailyConsumables?: MailroomDailyConsumableRow[];
+  employeeCompensations?: EmployeeCompensationRow[];
+  payrollSettings?: Pick<PayrollSettingsRow, 'currency_code' | 'month_basis_days' | 'daily_hours'>;
 }
 
 export interface MailroomActivityCapacity {
@@ -161,6 +183,10 @@ export interface MailroomDayCapacity {
   overtimeRecommendedCost: number;
   actualOvertimeHours: number;
   actualOvertimeCost: number;
+  salaryCost: number;
+  consumablesCost: number;
+  totalOperatingCost: number;
+  costPerShipment: number;
   actualOtEmployeesCount: number;
   activeDlpCount: number;
   activeOwnCount: number;
@@ -272,6 +298,15 @@ export interface MailroomOperationalModel {
   totalTransferredOutHours: number;
   totalTransferredOutCount: number;
   transferredLabor: TransferredLaborItem[];
+  currencyCode: string;
+  totalSalaryCost: number;
+  totalConsumablesCost: number;
+  totalOperatingCost: number;
+  costPerShipment: number;
+  salaryPerShipment: number;
+  otPerShipment: number;
+  consumablesPerShipment: number;
+  consumablesBreakdown: MailroomConsumableCostItem[];
 }
 
 export interface MailroomDayPreview {
@@ -539,6 +574,19 @@ export function buildMailroomOperationalModel(
 
   const activityTotals = new Map<string, { volume: number; hours: number; peakHours: number }>();
   const requiredByDate = new Map<string, number>();
+
+  const currencyCode = workspace.payrollSettings?.currency_code ?? 'SAR';
+  const monthBasisDays = Math.max(1, workspace.payrollSettings?.month_basis_days ?? 30);
+  const employeeCompensations = workspace.employeeCompensations ?? [];
+  const activeConsumables = (workspace.consumables ?? []).filter(item => item.status === 'active');
+  const dailyConsumableByEntryItem = new Map<string, number>();
+  const dailyConsumableByDateItem = new Map<string, number>();
+  (workspace.dailyConsumables ?? []).forEach(row => {
+    const qty = Number(row.quantity) || 0;
+    dailyConsumableByEntryItem.set(`${row.daily_entry_id}:${row.consumable_id}`, qty);
+    dailyConsumableByDateItem.set(`${row.work_date}:${row.consumable_id}`, qty);
+  });
+  const periodConsumableTotals = new Map<string, number>();
   dates.forEach(date => {
     const entry = entryByDate.get(date);
     if (!entry) return;
@@ -858,6 +906,32 @@ export function buildMailroomOperationalModel(
     const actualOvertimeCost = dayApprovedOtCost + (dayTransferredInOtHours * baseOtRate);
     const uniqueDayOtIds = new Set([...dayOtEmployeeIds, ...dayTransferredOtEmpIds]);
     const actualOtEmployeesCount = uniqueDayOtIds.size;
+
+    const {
+      salaryCost,
+      consumablesCost,
+      totalOperatingCost,
+      costPerShipment,
+      consumableQuantities,
+    } = computeDayCostBreakdown({
+      workDate: date,
+      isFinalized,
+      dayProcessed,
+      actualOvertimeCost,
+      employees: workspace.employees,
+      compensations: employeeCompensations,
+      monthBasisDays,
+      activeConsumables,
+      getExplicitQuantity: itemId => (
+        entry
+          ? dailyConsumableByEntryItem.get(`${entry.id}:${itemId}`) ?? dailyConsumableByDateItem.get(`${date}:${itemId}`)
+          : dailyConsumableByDateItem.get(`${date}:${itemId}`)
+      ),
+    });
+    consumableQuantities.forEach((qty, itemId) => {
+      periodConsumableTotals.set(itemId, (periodConsumableTotals.get(itemId) ?? 0) + qty);
+    });
+
     return {
       date,
       received: dayReceived,
@@ -878,6 +952,10 @@ export function buildMailroomOperationalModel(
       overtimeRecommendedCost,
       actualOvertimeHours,
       actualOvertimeCost,
+      salaryCost,
+      consumablesCost,
+      totalOperatingCost,
+      costPerShipment,
       actualOtEmployeesCount,
       activeDlpCount,
       activeOwnCount,
@@ -1133,6 +1211,35 @@ export function buildMailroomOperationalModel(
     totalTransferredOutCount: new Set(relevantTransferredLabor
       .filter(item => item.transferRole === 'outgoing').map(item => item.employeeId)).size,
     transferredLabor: relevantTransferredLabor,
+    currencyCode,
+    totalSalaryCost: officialDays.reduce((sum, day) => sum + day.salaryCost, 0),
+    totalConsumablesCost: officialDays.reduce((sum, day) => sum + day.consumablesCost, 0),
+    totalOperatingCost: officialDays.reduce((sum, day) => sum + day.totalOperatingCost, 0),
+    costPerShipment: totalProcessed > 0
+      ? officialDays.reduce((sum, day) => sum + day.totalOperatingCost, 0) / totalProcessed
+      : 0,
+    salaryPerShipment: totalProcessed > 0
+      ? officialDays.reduce((sum, day) => sum + day.salaryCost, 0) / totalProcessed
+      : 0,
+    otPerShipment: totalProcessed > 0
+      ? officialDays.reduce((sum, day) => sum + day.actualOvertimeCost, 0) / totalProcessed
+      : 0,
+    consumablesPerShipment: totalProcessed > 0
+      ? officialDays.reduce((sum, day) => sum + day.consumablesCost, 0) / totalProcessed
+      : 0,
+    consumablesBreakdown: activeConsumables.map(item => {
+      const quantity = periodConsumableTotals.get(item.id) ?? 0;
+      const unitCost = Number(item.unit_cost);
+      return {
+        id: item.id,
+        code: item.code,
+        name: item.name,
+        unitCost,
+        billingBasis: item.billing_basis,
+        quantity,
+        totalCost: quantity * unitCost,
+      };
+    }),
   };
 }
 
@@ -1422,10 +1529,12 @@ export function calculateProductivityScenario(input: ProductivityCalculatorInput
 
 export const productivityService = {
   async initializeMailroom(organizationId: string): Promise<Json> {
-    return executeQuery(
+    const result = await executeQuery<Json>(
       getSupabaseClient().rpc('initialize_mailroom_productivity', { p_organization_id: organizationId }),
       'Unable to initialize Mailroom productivity.',
     );
+    await this.seedDefaultMailroomConsumables(organizationId).catch(() => 0);
+    return result;
   },
 
   async saveMailroomDay(organizationId: string, input: MailroomDailyInput): Promise<Json> {
@@ -1447,6 +1556,9 @@ export const productivityService = {
       'Unable to save the Mailroom daily entry.',
     );
     await this.saveMailroomClientReturns(organizationId, [input]);
+    if (input.consumables && input.consumables.length > 0) {
+      await this.saveMailroomDailyConsumables(organizationId, input.workDate, input.consumables);
+    }
     return result;
   },
 
@@ -1518,7 +1630,7 @@ export const productivityService = {
     const department = departmentRows[0];
     if (!department) return null;
 
-    const [settingsRows, clients, activities, mappings, shipments, employees, employeeSettings, attendance, dailyEntries, dspPartners, dspAllocations, turnaroundMetrics, overtimeRecords, offDayCompensations, transfers, shifts] = await Promise.all([
+    const [settingsRows, clients, activities, mappings, shipments, employees, employeeSettings, attendance, dailyEntries, dspPartners, dspAllocations, turnaroundMetrics, overtimeRecords, offDayCompensations, transfers, shifts, consumables, dailyConsumables, employeeCompensations, payrollSettings] = await Promise.all([
       executeQuery(client.from('mailroom_productivity_settings').select('*').eq('organization_id', organizationId).limit(1), 'Unable to load Mailroom settings.'),
       executeQuery(client.from('mailroom_clients').select('*').eq('organization_id', organizationId).order('sort_order'), 'Unable to load Mailroom clients.'),
       executeQuery(client.from('mailroom_activities').select('*').eq('organization_id', organizationId).order('sort_order'), 'Unable to load Mailroom activities.'),
@@ -1535,6 +1647,19 @@ export const productivityService = {
       shiftService.listOffDayCompensations(organizationId).catch(() => []),
       transferService.listTransfers({ organizationId, fromDate, toDate: laborDataToDate }),
       shiftService.listShifts(organizationId).catch(() => []),
+      executeQuery(client.from('mailroom_consumables').select('*').eq('organization_id', organizationId).order('sort_order'), 'Unable to load Mailroom consumables.').catch(() => [] as MailroomConsumableRow[]),
+      executeQuery(client.from('mailroom_daily_consumables').select('*').eq('organization_id', organizationId).lte('work_date', toDate), 'Unable to load daily consumables.').catch(() => [] as MailroomDailyConsumableRow[]),
+      payrollService.listCompensations(organizationId).catch(() => [] as EmployeeCompensationRow[]),
+      payrollService.getSettings(organizationId).catch(() => ({
+        organization_id: organizationId,
+        currency_code: 'SAR',
+        month_basis_days: 30,
+        daily_hours: 8,
+        overtime_multiplier: 1.5,
+        overtime_rate_mode: 'multiplier' as const,
+        overtime_hourly_rate: 0,
+        updated_at: null,
+      })),
     ]);
     const settings = settingsRows[0];
     if (!settings) return null;
@@ -1568,7 +1693,7 @@ export const productivityService = {
       employee.id,
       await executeQuery(client.rpc('resolve_employee_schedule', { p_employee_id: employee.id, p_start_date: fromDate, p_end_date: laborDataToDate }), 'Unable to resolve Mailroom schedules.'),
     ])));
-    return { department, settings, clients, activities, mappings, shipments, employees, employeeSettings, schedules, attendance, dailyEntries, dspPartners, dspAllocations, turnaroundMetrics, overtimeRecords, offDayCompensations, transfers, shifts };
+    return { department, settings, clients, activities, mappings, shipments, employees, employeeSettings, schedules, attendance, dailyEntries, dspPartners, dspAllocations, turnaroundMetrics, overtimeRecords, offDayCompensations, transfers, shifts, consumables, dailyConsumables, employeeCompensations, payrollSettings };
   },
 
   async updateMailroomSettings(id: string, updates: Record<string, unknown>) {
@@ -1778,6 +1903,106 @@ export const productivityService = {
     await executeQuery(
       getSupabaseClient().from('mailroom_client_activities').delete().eq('id', id),
       'Unable to remove the client activity mapping.',
+    );
+  },
+
+  async seedDefaultMailroomConsumables(organizationId: string): Promise<number> {
+    return executeQuery(
+      getSupabaseClient().rpc('seed_mailroom_consumables', { p_organization_id: organizationId }),
+      'Unable to initialize default consumables.',
+    );
+  },
+
+  async createMailroomConsumable(input: {
+    organizationId: string;
+    branchId: string;
+    name: string;
+    code?: string;
+    unitCost: number;
+    billingBasis: MailroomConsumableBillingBasis;
+  }): Promise<MailroomConsumableRow> {
+    const name = input.name.trim();
+    if (!name) throw new Error('Enter a consumable name.');
+    const code = normalizeMailroomCode(input.code?.trim() || name);
+    const unitCost = Math.max(0, Number(input.unitCost) || 0);
+    return executeQuery<MailroomConsumableRow>(
+      getSupabaseClient()
+        .from('mailroom_consumables')
+        .insert({
+          organization_id: input.organizationId,
+          branch_id: input.branchId,
+          code,
+          name,
+          unit_cost: unitCost,
+          billing_basis: input.billingBasis,
+          sort_order: 100,
+        })
+        .select('*')
+        .single(),
+      'Unable to create consumable.',
+    );
+  },
+
+  async updateMailroomConsumable(id: string, updates: TablesUpdate<'mailroom_consumables'>): Promise<MailroomConsumableRow> {
+    return executeQuery<MailroomConsumableRow>(
+      getSupabaseClient()
+        .from('mailroom_consumables')
+        .update(updates)
+        .eq('id', id)
+        .select('*')
+        .single(),
+      'Unable to update consumable.',
+    );
+  },
+
+  async deleteMailroomConsumable(id: string): Promise<void> {
+    try {
+      await executeQuery(
+        getSupabaseClient().from('mailroom_consumables').delete().eq('id', id),
+        'Unable to delete consumable.',
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('foreign key') || msg.includes('23503')) {
+        throw new Error('Cannot delete this consumable because it has recorded daily usage. Set it to inactive instead.');
+      }
+      throw err;
+    }
+  },
+
+  async saveMailroomDailyConsumables(
+    organizationId: string,
+    workDate: string,
+    items: MailroomDailyConsumableInput[],
+  ): Promise<void> {
+    if (!items.length) return;
+    const client = getSupabaseClient();
+    const entries = await executeQuery<Pick<MailroomDailyEntryRow, 'id' | 'branch_id'>[]>(
+      client
+        .from('mailroom_daily_entries')
+        .select('id, branch_id')
+        .eq('organization_id', organizationId)
+        .eq('work_date', workDate)
+        .limit(1),
+      'Unable to locate daily entry for consumables.',
+    );
+    const entry = entries[0];
+    if (!entry) return;
+    await executeQuery(
+      client
+        .from('mailroom_daily_consumables')
+        .upsert(
+          items.map(item => ({
+            organization_id: organizationId,
+            branch_id: entry.branch_id,
+            daily_entry_id: entry.id,
+            consumable_id: item.consumable_id,
+            work_date: workDate,
+            quantity: Math.max(0, Number(item.quantity) || 0),
+          })),
+          { onConflict: 'daily_entry_id,consumable_id' },
+        ),
+      'Unable to save daily consumables.',
     );
   },
   /**

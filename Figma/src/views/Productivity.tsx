@@ -300,6 +300,77 @@ function OperationsDashboard({
       />
       <MetricCard label="OT Cost Saved" value={`SAR ${number(model.overtimeCostSaved, 2)}`} detail="Unused recommended OT" color="#10b981" />
       <MetricCard label="Additional 3PL" value={number(model.peakAdditional3pl)} detail="After available OT" color={model.peakAdditional3pl ? '#ef4444' : '#10b981'} />
+      <MetricCard
+        label="Cost per Shipment"
+        value={model.totalProcessed > 0 ? `${model.currencyCode} ${number(model.costPerShipment, 2)}` : 'n.a.'}
+        detail={`Salaries ${model.currencyCode} ${number(model.totalSalaryCost, 2)} · OT ${model.currencyCode} ${number(model.actualOvertimeCost, 2)} · Consumables ${model.currencyCode} ${number(model.totalConsumablesCost, 2)}`}
+        color="#38bdf8"
+      />
+    </div>
+
+    <div className="rounded-xl overflow-hidden" style={panelStyle}>
+      <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 border-b" style={{ borderColor: '#1e3a5a' }}>
+        <div>
+          <div className="font-semibold text-sm text-white">Cost per Shipment breakdown</div>
+          <div className="text-xs mt-0.5" style={{ color: '#64748b' }}>
+            Includes pro-rated department salaries, approved OT cost, and consumables across {number(model.totalProcessed)} processed shipments.
+          </div>
+        </div>
+        <div className="text-right">
+          <div className="text-[10px] uppercase tracking-wider" style={{ color: '#64748b' }}>Total operating cost</div>
+          <div className="font-mono font-bold text-sm text-white">
+            {model.currencyCode} {number(model.totalOperatingCost, 2)}
+            {model.totalProcessed > 0 && (
+              <span className="ml-2 text-xs" style={{ color: '#38bdf8' }}>
+                ({model.currencyCode} {number(model.costPerShipment, 2)} / shipment)
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+      <div className="grid md:grid-cols-2 divide-y md:divide-y-0 md:divide-x" style={{ borderColor: '#1e3a5a' }}>
+        <div className="p-4 space-y-2">
+          {[
+            ['Salaries (pro-rated)', model.totalSalaryCost, model.salaryPerShipment, '#3b82f6'],
+            ['Approved OT', model.actualOvertimeCost, model.otPerShipment, '#f59e0b'],
+            ['Consumables', model.totalConsumablesCost, model.consumablesPerShipment, '#10b981'],
+          ].map(([label, total, perShip, color]) => (
+            <div key={String(label)} className="flex items-center justify-between p-2.5 rounded-lg" style={{ background: '#122338' }}>
+              <span className="text-xs font-medium" style={{ color: '#cbd5e1' }}>{label}</span>
+              <div className="text-right font-mono">
+                <div className="text-xs font-bold" style={{ color: String(color) }}>{model.currencyCode} {number(Number(total), 2)}</div>
+                <div className="text-[10px]" style={{ color: '#64748b' }}>
+                  {model.totalProcessed > 0 ? `${model.currencyCode} ${number(Number(perShip), 3)} / shipment` : '—'}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="p-4">
+          <div className="text-xs font-semibold text-white mb-2">Consumables detail</div>
+          {model.consumablesBreakdown.length === 0 ? (
+            <div className="text-xs py-4 text-center" style={{ color: '#64748b' }}>
+              No active consumables configured. Add them in Setup.
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              {model.consumablesBreakdown.map(item => (
+                <div key={item.id} className="flex items-center justify-between text-xs px-2.5 py-1.5 rounded" style={{ background: '#122338' }}>
+                  <div>
+                    <span className="text-slate-200">{item.name}</span>
+                    <span className="ml-2 text-[10px] font-mono" style={{ color: '#64748b' }}>
+                      {number(item.quantity)} × {number(item.unitCost, 3)}
+                    </span>
+                  </div>
+                  <span className="font-mono font-semibold text-emerald-300">
+                    {model.currencyCode} {number(item.totalCost, 2)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
     </div>
 
     <TurnaroundAnalytics workspace={workspace} fromDate={fromDate} toDate={toDate} />
@@ -900,13 +971,14 @@ function ProductivityCalculator({
   );
 }
 
-function DailyEntry({ workspace, today, workDate, setWorkDate, saving, onSave, onSaveMonths, onLoadRange }: { workspace: MailroomWorkspace; today: string; workDate: string; setWorkDate: (value: string) => void; saving: boolean; onSave: (input: { workDate: string; status: MailroomDailyEntryStatus; clients: MailroomDailyClientInput[]; returnsReceived: number; returnsProcessed: number; dspAllocations: MailroomDailyDspInput[]; notes: string }) => Promise<void>; onSaveMonths: (batches: Array<Parameters<typeof productivityService.saveMailroomMonth>[1]>) => Promise<void>; onLoadRange: (fromDate: string, toDate: string) => Promise<MailroomWorkspace | null> }) {
+function DailyEntry({ workspace, today, workDate, setWorkDate, saving, onSave, onSaveMonths, onLoadRange }: { workspace: MailroomWorkspace; today: string; workDate: string; setWorkDate: (value: string) => void; saving: boolean; onSave: (input: MailroomDailyInput) => Promise<void>; onSaveMonths: (batches: Array<Parameters<typeof productivityService.saveMailroomMonth>[1]>) => Promise<void>; onLoadRange: (fromDate: string, toDate: string) => Promise<MailroomWorkspace | null> }) {
   const activeClients = workspace.clients.filter(client => client.status === 'active');
   const activePartners = workspace.dspPartners.filter(partner => partner.status === 'active');
   const isJntPartner = (value: string) => isJntProvider(value);
   const jntPartner = activePartners.find(partner => isJntPartner(partner.code) || isJntPartner(partner.name));
   const [clientValues, setClientValues] = useState<Record<string, MailroomDailyClientInput>>({});
   const [dspValues, setDspValues] = useState<Record<string, number>>({});
+  const [consumableValues, setConsumableValues] = useState<Record<string, string>>({});
   const [notes, setNotes] = useState('');
   const [importSummaries, setImportSummaries] = useState<Partial<Record<AymakanImportGroup, AymakanImportResult>>>({});
   const [pendingImportDays, setPendingImportDays] = useState<Partial<Record<AymakanImportGroup, MailroomDailyInput[]>>>({});
@@ -968,6 +1040,14 @@ function DailyEntry({ workspace, today, workDate, setWorkDate, saving, onSave, o
     }));
     setClientValues(nextClients);
     setDspValues(nextDsp);
+    const nextConsumables: Record<string, string> = {};
+    (workspace.consumables ?? []).filter(c => c.status === 'active').forEach(item => {
+      const existing = (workspace.dailyConsumables ?? []).find(dc =>
+        (entry ? dc.daily_entry_id === entry.id : dc.work_date === workDate) && dc.consumable_id === item.id,
+      );
+      nextConsumables[item.id] = existing ? String(existing.quantity) : '';
+    });
+    setConsumableValues(nextConsumables);
     setNotes(entry?.notes ?? '');
     setImportSummaries({});
     setImportError(null);
@@ -1388,6 +1468,7 @@ function DailyEntry({ workspace, today, workDate, setWorkDate, saving, onSave, o
       setImportError(error instanceof Error ? error.message : 'Unable to save the imported Aymakan data.');
     }
   };
+  const activeConsumables = (workspace.consumables ?? []).filter(item => item.status === 'active');
   const submit = (status: MailroomDailyEntryStatus) => onSave({
     workDate,
     status,
@@ -1396,6 +1477,13 @@ function DailyEntry({ workspace, today, workDate, setWorkDate, saving, onSave, o
     returnsProcessed,
     dspAllocations: activeClients.flatMap(client => activePartners.map(partner => ({ client_id: client.id, partner_id: partner.id, allocated_units: dspValues[dspCellKey(client.id, partner.id)] ?? 0 }))),
     notes,
+    consumables: activeConsumables.flatMap(item => {
+      const raw = consumableValues[item.id]?.trim() ?? '';
+      if (item.billing_basis === 'per_shipment' && raw === '') {
+        return [];
+      }
+      return [{ consumable_id: item.id, quantity: Math.max(0, Number(raw) || 0) }];
+    }),
   });
   const cannotFinalize = invalidClients.length > 0 || invalidReturns || overAllocatedDspClients.length > 0;
 
@@ -1439,6 +1527,78 @@ function DailyEntry({ workspace, today, workDate, setWorkDate, saving, onSave, o
       }
       overAllocatedClients={overAllocatedDspClients}
     />
+
+    {activeConsumables.length > 0 && (
+      <div className="rounded-xl overflow-hidden" style={panelStyle}>
+        <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 border-b" style={{ borderColor: '#1e3a5a' }}>
+          <div>
+            <div className="font-semibold text-sm text-white">Daily consumables usage</div>
+            <div className="text-xs mt-0.5" style={{ color: '#64748b' }}>
+              Enter daily quantities for courier bags; per-shipment items (e.g. Zebra label roll) default to processed shipments ({number(processedTotal)}).
+            </div>
+          </div>
+          <div className="text-xs font-mono font-bold text-emerald-300">
+            Est. Consumables: {workspace.payrollSettings?.currency_code ?? 'SAR'}{' '}
+            {number(
+              activeConsumables.reduce((sum, item) => {
+                const raw = consumableValues[item.id]?.trim() ?? '';
+                const qty = raw !== ''
+                  ? Math.max(0, Number(raw) || 0)
+                  : (item.billing_basis === 'per_shipment' ? processedTotal : 0);
+                return sum + qty * Number(item.unit_cost);
+              }, 0),
+              2,
+            )}
+          </div>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead>
+              <tr style={{ background: '#122338', color: '#64748b' }}>
+                <th className="text-left px-3 py-2">Consumable</th>
+                <th className="text-right px-3 py-2">Cost / unit</th>
+                <th className="text-left px-3 py-2">Basis</th>
+                <th className="text-right px-3 py-2">Quantity used</th>
+                <th className="text-right px-3 py-2">Total cost</th>
+              </tr>
+            </thead>
+            <tbody>
+              {activeConsumables.map(item => {
+                const raw = consumableValues[item.id] ?? '';
+                const qty = raw.trim() !== ''
+                  ? Math.max(0, Number(raw) || 0)
+                  : (item.billing_basis === 'per_shipment' ? processedTotal : 0);
+                const total = qty * Number(item.unit_cost);
+                return (
+                  <tr key={item.id} className="border-t" style={{ borderColor: '#1e3a5a' }}>
+                    <td className="px-3 py-2 text-white font-medium">{item.name}</td>
+                    <td className="px-3 py-2 text-right font-mono" style={{ color: '#94a3b8' }}>{number(Number(item.unit_cost), 3)}</td>
+                    <td className="px-3 py-2" style={{ color: '#64748b' }}>
+                      {item.billing_basis === 'per_shipment' ? 'Auto per shipment' : 'Daily count'}
+                    </td>
+                    <td className="px-3 py-2 text-right">
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        placeholder={item.billing_basis === 'per_shipment' ? String(processedTotal) : '0'}
+                        value={raw}
+                        onChange={e => setConsumableValues(current => ({ ...current, [item.id]: e.target.value }))}
+                        className="w-28 px-2 py-1 rounded text-right font-mono"
+                        style={fieldStyle}
+                      />
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono font-semibold text-emerald-300">
+                      {workspace.payrollSettings?.currency_code ?? 'SAR'} {number(total, 2)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    )}
 
     {(invalidClients.length > 0 || invalidReturns) && <div className="p-3 rounded-lg text-xs" style={{ background: 'rgba(239,68,68,.08)', border: '1px solid rgba(239,68,68,.25)', color: '#fca5a5' }}>{invalidClients.length > 0 ? `Processed volume exceeds available backlog for ${invalidClients.map(client => client.name).join(', ')}.` : 'Returns processed exceeds the available return backlog.'}</div>}
     {overAllocatedDspClients.length > 0 && activePartners.length > 0 && <div className="p-3 rounded-lg text-xs" style={{ background: 'rgba(239,68,68,.08)', border: '1px solid rgba(239,68,68,.25)', color: '#fca5a5' }}>Reduce DSP allocation for: {overAllocatedDspClients.map(client => client.name).join(', ')}. Allocation cannot exceed processed volume.</div>}
@@ -1598,6 +1758,11 @@ function SetupPanel({ workspace, refresh }: { workspace: MailroomWorkspace; refr
     template: workspace.clients[1]?.id ?? workspace.clients[0]?.id ?? '',
   });
   const [newPartner, setNewPartner] = useState({ name: '', code: '' });
+  const [newConsumable, setNewConsumable] = useState<{ name: string; unitCost: string; billingBasis: 'manual_qty' | 'per_shipment' }>({
+    name: '',
+    unitCost: '',
+    billingBasis: 'manual_qty',
+  });
   const [selectedClientId, setSelectedClientId] = useState<string>(workspace.clients[0]?.id ?? '');
 
   // Controlled/synced form drafts so refreshes or clamped saves immediately reflect in inputs.
@@ -1606,6 +1771,7 @@ function SetupPanel({ workspace, refresh }: { workspace: MailroomWorkspace; refr
   const [activityRateDrafts, setActivityRateDrafts] = useState<Record<string, string>>({});
   const [empOtDrafts, setEmpOtDrafts] = useState<Record<string, string>>({});
   const [partnerNameDrafts, setPartnerNameDrafts] = useState<Record<string, string>>({});
+  const [consumableDrafts, setConsumableDrafts] = useState<Record<string, { name: string; unitCost: string }>>({});
 
   useEffect(() => {
     setPolicyDrafts({
@@ -1620,6 +1786,11 @@ function SetupPanel({ workspace, refresh }: { workspace: MailroomWorkspace; refr
     setActivityRateDrafts(Object.fromEntries(workspace.activities.map(a => [a.id, String(a.units_per_labor_hour)])));
     setEmpOtDrafts(Object.fromEntries(workspace.employeeSettings.map(s => [s.id, s.overtime_hourly_cost != null ? String(s.overtime_hourly_cost) : ''])));
     setPartnerNameDrafts(Object.fromEntries(workspace.dspPartners.map(p => [p.id, p.name])));
+    setConsumableDrafts(
+      Object.fromEntries(
+        (workspace.consumables ?? []).map(c => [c.id, { name: c.name, unitCost: String(c.unit_cost) }]),
+      ),
+    );
     setNewClient(current => ({
       ...current,
       template: current.template && workspace.clients.some(c => c.id === current.template)
@@ -2223,6 +2394,217 @@ function SetupPanel({ workspace, refresh }: { workspace: MailroomWorkspace; refr
                 </tr>
               );
             })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div className="rounded-xl overflow-hidden" style={panelStyle}>
+      <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 border-b" style={{ borderColor: '#1e3a5a' }}>
+        <div>
+          <div className="font-semibold text-sm text-white">Consumables &amp; Cost / unit</div>
+          <div className="text-xs mt-0.5" style={{ color: '#64748b' }}>
+            Configure packaging and label costs included in Cost per Shipment (Salaries + OT + Consumables).
+          </div>
+        </div>
+        {(workspace.consumables ?? []).length === 0 && (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void runSetupChange(async () => {
+              await productivityService.seedDefaultMailroomConsumables(workspace.settings.organization_id);
+              await refresh();
+            }, 'Unable to load default consumables.', 'Default consumables loaded.')}
+            className="px-3 py-1.5 rounded-lg text-xs font-semibold disabled:opacity-40"
+            style={{ background: '#2563eb', color: '#fff' }}
+          >
+            Load default consumables
+          </button>
+        )}
+      </div>
+
+      <div className="p-4 border-b flex flex-wrap items-end gap-3" style={{ borderColor: '#1e3a5a' }}>
+        <label className="flex-1 min-w-48 text-xs" style={{ color: '#94a3b8' }}>
+          Consumable
+          <input
+            value={newConsumable.name}
+            onChange={e => setNewConsumable(current => ({ ...current, name: e.target.value }))}
+            placeholder="e.g. Courier bag – small"
+            className="mt-1 w-full px-3 py-2 rounded-lg text-xs"
+            style={fieldStyle}
+          />
+        </label>
+        <label className="w-32 text-xs" style={{ color: '#94a3b8' }}>
+          Cost / unit ({workspace.payrollSettings?.currency_code ?? 'SAR'})
+          <input
+            type="number"
+            min="0"
+            step="0.001"
+            value={newConsumable.unitCost}
+            onChange={e => setNewConsumable(current => ({ ...current, unitCost: e.target.value }))}
+            placeholder="0.050"
+            className="mt-1 w-full px-3 py-2 rounded-lg text-xs font-mono text-right"
+            style={fieldStyle}
+          />
+        </label>
+        <label className="w-40 text-xs" style={{ color: '#94a3b8' }}>
+          Billing basis
+          <select
+            value={newConsumable.billingBasis}
+            onChange={e => setNewConsumable(current => ({ ...current, billingBasis: e.target.value as 'manual_qty' | 'per_shipment' }))}
+            className="mt-1 w-full px-3 py-2 rounded-lg text-xs"
+            style={fieldStyle}
+          >
+            <option value="manual_qty">Daily quantity</option>
+            <option value="per_shipment">Per shipment (auto)</option>
+          </select>
+        </label>
+        <button
+          type="button"
+          disabled={saving || !newConsumable.name.trim()}
+          onClick={() => void runSetupChange(async () => {
+            await productivityService.createMailroomConsumable({
+              organizationId: workspace.settings.organization_id,
+              branchId: workspace.settings.branch_id,
+              name: newConsumable.name,
+              unitCost: Math.max(0, Number(newConsumable.unitCost) || 0),
+              billingBasis: newConsumable.billingBasis,
+            });
+            setNewConsumable({ name: '', unitCost: '', billingBasis: 'manual_qty' });
+            await refresh();
+          }, 'Unable to add consumable.', `Consumable "${newConsumable.name.trim()}" added.`)}
+          className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold disabled:opacity-40"
+          style={{ background: '#2563eb', color: '#fff' }}
+        >
+          <Plus size={14} />Add consumable
+        </button>
+      </div>
+
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs">
+          <thead>
+            <tr style={{ background: '#122338', color: '#64748b' }}>
+              <th className="text-left px-3 py-2">Consumable</th>
+              <th className="text-right px-3 py-2">Cost / unit ({workspace.payrollSettings?.currency_code ?? 'SAR'})</th>
+              <th className="text-left px-3 py-2">Billing basis</th>
+              <th className="text-center px-3 py-2">Status</th>
+              <th className="text-right px-3 py-2">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(workspace.consumables ?? []).length === 0 ? (
+              <tr>
+                <td colSpan={5} className="px-3 py-4 text-center text-xs" style={{ color: '#64748b' }}>
+                  No consumables configured yet. Click &ldquo;Load default consumables&rdquo; or add one above.
+                </td>
+              </tr>
+            ) : (
+              (workspace.consumables ?? []).map(item => {
+                const draft = consumableDrafts[item.id] ?? { name: item.name, unitCost: String(item.unit_cost) };
+                return (
+                  <tr key={item.id} className="border-t" style={{ borderColor: '#1e3a5a' }}>
+                    <td className="px-3 py-2">
+                      <input
+                        disabled={saving}
+                        value={draft.name}
+                        onChange={e => setConsumableDrafts(current => ({
+                          ...current,
+                          [item.id]: { ...draft, name: e.target.value },
+                        }))}
+                        onBlur={e => {
+                          const trimmed = e.target.value.trim();
+                          if (!trimmed || trimmed === item.name) {
+                            setConsumableDrafts(current => ({ ...current, [item.id]: { ...draft, name: item.name } }));
+                            return;
+                          }
+                          void runSetupChange(async () => {
+                            await productivityService.updateMailroomConsumable(item.id, { name: trimmed });
+                            await refresh();
+                          }, `Unable to update ${item.name}.`);
+                        }}
+                        className="w-full min-w-52 px-2 py-1 rounded text-white"
+                        style={fieldStyle}
+                      />
+                    </td>
+                    <td className="px-3 py-2 text-right">
+                      <input
+                        disabled={saving}
+                        type="number"
+                        min="0"
+                        step="0.001"
+                        value={draft.unitCost}
+                        onChange={e => setConsumableDrafts(current => ({
+                          ...current,
+                          [item.id]: { ...draft, unitCost: e.target.value },
+                        }))}
+                        onBlur={e => {
+                          const parsed = Math.max(0, Number(e.target.value) || 0);
+                          if (parsed === Number(item.unit_cost)) return;
+                          void runSetupChange(async () => {
+                            await productivityService.updateMailroomConsumable(item.id, { unit_cost: parsed });
+                            await refresh();
+                          }, `Unable to update unit cost for ${item.name}.`);
+                        }}
+                        className="w-28 px-2 py-1 rounded text-right font-mono"
+                        style={fieldStyle}
+                      />
+                    </td>
+                    <td className="px-3 py-2">
+                      <select
+                        disabled={saving}
+                        value={item.billing_basis}
+                        onChange={e => void runSetupChange(async () => {
+                          await productivityService.updateMailroomConsumable(item.id, {
+                            billing_basis: e.target.value as 'manual_qty' | 'per_shipment',
+                          });
+                          await refresh();
+                        }, `Unable to update billing basis for ${item.name}.`)}
+                        className="px-2 py-1 rounded"
+                        style={fieldStyle}
+                      >
+                        <option value="manual_qty">Daily quantity</option>
+                        <option value="per_shipment">Per shipment (auto)</option>
+                      </select>
+                    </td>
+                    <td className="px-3 py-2 text-center">
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void runSetupChange(async () => {
+                          await productivityService.updateMailroomConsumable(item.id, {
+                            status: item.status === 'active' ? 'inactive' : 'active',
+                          });
+                          await refresh();
+                        }, `Unable to update ${item.name}.`)}
+                        className="text-[10px] uppercase font-semibold px-2 py-1 rounded disabled:opacity-40"
+                        style={{ color: item.status === 'active' ? '#10b981' : '#64748b', background: '#0d1b2e' }}
+                      >
+                        {item.status}
+                      </button>
+                    </td>
+                    <td className="px-3 py-2 text-right">
+                      <button
+                        type="button"
+                        disabled={saving}
+                        title={`Delete ${item.name}`}
+                        aria-label={`Delete ${item.name}`}
+                        onClick={() => {
+                          if (!window.confirm(`Delete consumable "${item.name}"?`)) return;
+                          void runSetupChange(async () => {
+                            await productivityService.deleteMailroomConsumable(item.id);
+                            await refresh();
+                          }, `Unable to delete ${item.name}.`, `Consumable "${item.name}" deleted.`);
+                        }}
+                        className="p-1.5 rounded text-slate-400 hover:text-red-400 disabled:opacity-40"
+                        style={{ background: '#0d1b2e' }}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })
+            )}
           </tbody>
         </table>
       </div>

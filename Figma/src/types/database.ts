@@ -806,6 +806,36 @@ export interface MailroomDspPartnerRow {
   updated_at: string;
 }
 
+export type MailroomConsumableBillingBasis = 'per_shipment' | 'manual_qty';
+
+export interface MailroomConsumableRow {
+  id: string;
+  organization_id: string;
+  branch_id: string;
+  code: string;
+  name: string;
+  unit_cost: number;
+  billing_basis: MailroomConsumableBillingBasis;
+  status: RecordStatus;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MailroomDailyConsumableRow {
+  id: string;
+  organization_id: string;
+  branch_id: string;
+  daily_entry_id: string;
+  consumable_id: string;
+  work_date: string;
+  quantity: number;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface MailroomDailyEntryRow {
   id: string;
   organization_id: string;
@@ -1203,6 +1233,8 @@ export interface Database {
       mailroom_daily_entries: TableDefinition<MailroomDailyEntryRow, 'organization_id' | 'branch_id' | 'work_date'>;
       mailroom_daily_dsp_allocations: TableDefinition<MailroomDailyDspAllocationRow, 'organization_id' | 'branch_id' | 'daily_entry_id' | 'client_id' | 'partner_id'>;
       mailroom_daily_turnaround_metrics: TableDefinition<MailroomDailyTurnaroundMetricRow, 'organization_id' | 'branch_id' | 'client_id' | 'work_date' | 'warehouse_code' | 'total_minutes' | 'shipment_count'>;
+      mailroom_consumables: TableDefinition<MailroomConsumableRow, 'organization_id' | 'branch_id' | 'code' | 'name'>;
+      mailroom_daily_consumables: TableDefinition<MailroomDailyConsumableRow, 'organization_id' | 'branch_id' | 'daily_entry_id' | 'consumable_id' | 'work_date'>;
       phone_usage_records: TableDefinition<PhoneUsageRecordRow, 'organization_id' | 'employee_id' | 'work_date'>;
       notifications: TableDefinition<NotificationRow, 'organization_id' | 'recipient_user_id' | 'notification_type' | 'title' | 'body'>;
       leave_requests: TableDefinition<LeaveRequestRow, 'organization_id' | 'employee_id' | 'leave_type' | 'from_date' | 'to_date' | 'days' | 'reason' | 'requested_by'>;
@@ -1210,6 +1242,10 @@ export interface Database {
     };
     Views: Record<string, never>;
     Functions: {
+      seed_mailroom_consumables: {
+        Args: { p_organization_id: string };
+        Returns: number;
+      };
       create_employee_with_compensation: {
         Args: {
           p_organization_id: string;
