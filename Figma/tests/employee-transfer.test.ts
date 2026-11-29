@@ -401,10 +401,8 @@ test('Productivity.tsx showcases transferred workforce in Overtime tracking and 
 
   // View showcases
   assert.match(prodViewCode, /Transferred Support:/);
-  assert.match(prodViewCode, /includes \+\{number\(model\.totalTransferredInHours, 1\)\}h transferred/);
   assert.match(prodViewCode, /How Transferred Workforce Impacts Productivity/);
   assert.match(prodViewCode, /\+\{day\.transferredInCount\} transfer/);
-  assert.match(prodViewCode, /\+\{number\(day\.transferredInRegHours, 1\)\}h transferred/);
   assert.match(prodViewCode, /Impact on Mailroom/);
 
   // Service model calculates transferred details per day

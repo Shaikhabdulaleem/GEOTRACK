@@ -450,11 +450,6 @@ function OperationsDashboard({
             <span style={{ color: '#94a3b8' }}>Regular Capacity: </span>
             <strong className="font-mono text-white">{number(model.totalRegularUnitsCapacity)} units</strong>
             <span className="text-[10px] font-mono ml-1" style={{ color: '#93c5fd' }}>({number(model.totalRegularCapacityHours, 1)}h)</span>
-            {model.totalTransferredInHours > 0 && (
-              <span className="text-[10px] font-mono text-emerald-400 ml-1.5 font-medium">
-                (includes +{number(model.totalTransferredInHours, 1)}h transferred)
-              </span>
-            )}
           </div>
           <div className="px-3 py-1.5 rounded-lg" style={{ background: '#122338', border: '1px solid #1e3a5a' }}>
             <span style={{ color: '#94a3b8' }}>OT Required: </span>
@@ -596,11 +591,6 @@ function OperationsDashboard({
                     <div className="text-[10px]" style={{ color: '#64748b' }}>
                       {number(day.regularCapacityHours, 1)}h ({day.received > 0 ? Math.round((day.regularUnitsCapacity / day.received) * 100) : 100}%)
                     </div>
-                    {day.transferredInRegHours > 0 && (
-                      <div className="text-[10px] text-emerald-400 font-mono font-medium">
-                        +{number(day.transferredInRegHours, 1)}h transferred
-                      </div>
-                    )}
                   </td>
                   <td className="px-3 py-2 text-right font-mono" style={{ color: '#93c5fd' }}>{number(day.requiredHours, 1)}h</td>
                   <td className="px-3 py-2 text-right font-mono font-medium" style={{ color: day.overtimeRecommendedHours > 0 ? '#8b5cf6' : '#64748b' }}>
@@ -686,11 +676,6 @@ function OperationsDashboard({
               <td className="px-3 py-2.5 text-right font-mono" style={{ color: '#93c5fd' }}>
                 {number(model.totalRegularUnitsCapacity)}
                 <div className="text-[10px]" style={{ color: '#64748b' }}>({number(model.totalRegularCapacityHours, 1)}h)</div>
-                {model.totalTransferredInHours > 0 && (
-                  <div className="text-[10px] text-emerald-400 font-mono font-normal">
-                    +{number(model.totalTransferredInHours, 1)}h transferred
-                  </div>
-                )}
               </td>
               <td className="px-3 py-2.5 text-right font-mono text-white">{number(model.totalRequiredHours, 1)}h</td>
               <td className="px-3 py-2.5 text-right font-mono" style={{ color: '#8b5cf6' }}>{number(model.overtimeRecommendedHours, 1)}h</td>
