@@ -728,6 +728,7 @@ export interface MailroomClientRow {
   opening_awaiting_validation: number;
   opening_ready_to_process: number;
   opening_unprocessed_units: number;
+  default_consumable_id?: string | null;
   status: RecordStatus;
   sort_order: number;
   created_at: string;

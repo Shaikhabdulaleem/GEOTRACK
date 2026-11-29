@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  buildClientCostBreakdown,
   computeDayCostBreakdown,
   getEmployeeDailySalary,
 } from '../src/lib/mailroom-cost-model.ts';
 import type {
   EmployeeCompensationRow,
   EmployeeProfileRow,
+  MailroomClientRow,
   MailroomConsumableRow,
 } from '../src/types/database.ts';
 
@@ -174,4 +176,49 @@ test('computeDayCostBreakdown returns 0 costPerShipment when processed shipments
 
   assert.equal(result.costPerShipment, 0);
   assert.equal(result.consumablesCost, 0);
+});
+
+test('client-wise bag mapping multiplies Processed count for Barq (small), Urpay (medium), ELM (none) + Zebra label roll', () => {
+  const clientList: MailroomClientRow[] = [
+    { id: 'cl-barq', organization_id: 'org-1', branch_id: 'br-1', code: 'BARQ', name: 'Barq', processing_mode: 'immediate', opening_awaiting_validation: 0, opening_ready_to_process: 0, opening_unprocessed_units: 0, default_consumable_id: 'c-sm', status: 'active', sort_order: 1, created_at: '', updated_at: '' },
+    { id: 'cl-urpay', organization_id: 'org-1', branch_id: 'br-1', code: 'URPAY', name: 'Urpay', processing_mode: 'validation_gated', opening_awaiting_validation: 0, opening_ready_to_process: 0, opening_unprocessed_units: 0, default_consumable_id: 'c-md', status: 'active', sort_order: 2, created_at: '', updated_at: '' },
+    { id: 'cl-elm', organization_id: 'org-1', branch_id: 'br-1', code: 'ELM', name: 'ELM', processing_mode: 'immediate', opening_awaiting_validation: 0, opening_ready_to_process: 0, opening_unprocessed_units: 0, default_consumable_id: null, status: 'active', sort_order: 3, created_at: '', updated_at: '' },
+  ];
+
+  const day = computeDayCostBreakdown({
+    workDate: '2026-11-10',
+    isFinalized: true,
+    dayProcessed: 250,
+    actualOvertimeCost: 50,
+    employees: [baseEmployee],
+    compensations: baseCompensations,
+    monthBasisDays: 30,
+    activeConsumables: consumables,
+    clientProcessed: [
+      { clientId: 'cl-barq', processed: 100, defaultConsumableId: 'c-sm' },
+      { clientId: 'cl-urpay', processed: 100, defaultConsumableId: 'c-md' },
+      { clientId: 'cl-elm', processed: 50, defaultConsumableId: null },
+    ],
+    getExplicitQuantity: () => undefined,
+  });
+
+  // Barq: 100 * 0.08 = 8.00; Urpay: 100 * 0.14 = 14.00; ELM: 0; Zebra: 250 * 0.012 = 3.00 => 25.00
+  assert.ok(Math.abs(day.consumablesCost - 25) < 1e-6);
+
+  const clientCosts = buildClientCostBreakdown({
+    clients: clientList,
+    processedByClientId: new Map([['cl-barq', 100], ['cl-urpay', 100], ['cl-elm', 50]]),
+    activeConsumables: consumables,
+    totalLaborCost: day.salaryCost + 50,
+    totalProcessed: 250,
+  });
+
+  const barq = clientCosts.find(c => c.clientId === 'cl-barq')!;
+  const urpay = clientCosts.find(c => c.clientId === 'cl-urpay')!;
+  const elm = clientCosts.find(c => c.clientId === 'cl-elm')!;
+
+  assert.ok(Math.abs(barq.consumablesPerShipment - 0.092) < 1e-6);
+  assert.ok(Math.abs(urpay.consumablesPerShipment - 0.152) < 1e-6);
+  assert.ok(Math.abs(elm.consumablesPerShipment - 0.012) < 1e-6);
+  assert.ok(Math.abs(barq.totalCost + urpay.totalCost + elm.totalCost - day.totalOperatingCost) < 1e-6);
 });

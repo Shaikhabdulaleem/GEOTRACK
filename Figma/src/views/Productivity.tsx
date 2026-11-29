@@ -371,6 +371,64 @@ function OperationsDashboard({
           )}
         </div>
       </div>
+      {model.clientCosts.length > 0 && (
+        <div className="border-t overflow-x-auto" style={{ borderColor: '#1e3a5a' }}>
+          <table className="w-full text-xs">
+            <thead>
+              <tr style={{ background: '#122338', color: '#64748b' }}>
+                <th className="text-left px-3 py-2">Client</th>
+                <th className="text-right px-3 py-2">Processed</th>
+                <th className="text-left px-3 py-2">Assigned Bag</th>
+                <th className="text-right px-3 py-2">Consumables</th>
+                <th className="text-right px-3 py-2">Labor (Sal + OT)</th>
+                <th className="text-right px-3 py-2">Total Cost</th>
+                <th className="text-right px-3 py-2">Cost / Shipment</th>
+              </tr>
+            </thead>
+            <tbody>
+              {model.clientCosts.map(c => (
+                <tr key={c.clientId} className="border-t" style={{ borderColor: '#1e3a5a' }}>
+                  <td className="px-3 py-2 font-medium text-white">{c.clientName}</td>
+                  <td className="px-3 py-2 text-right font-mono text-slate-300">{number(c.processed)}</td>
+                  <td className="px-3 py-2 text-slate-300">
+                    {c.bagName ? (
+                      <span>{c.bagName} <span className="font-mono text-[10px]" style={{ color: '#64748b' }}>({number(c.bagUnitCost, 3)})</span></span>
+                    ) : (
+                      <span style={{ color: '#64748b' }}>No bag</span>
+                    )}
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono text-emerald-300">
+                    {model.currencyCode} {number(c.consumablesCost, 2)}
+                    {c.processed > 0 && (
+                      <div className="text-[10px]" style={{ color: '#64748b' }}>
+                        {number(c.consumablesPerShipment, 3)} / sh
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono text-blue-300">{model.currencyCode} {number(c.allocatedLaborCost, 2)}</td>
+                  <td className="px-3 py-2 text-right font-mono font-semibold text-white">{model.currencyCode} {number(c.totalCost, 2)}</td>
+                  <td className="px-3 py-2 text-right font-mono font-bold" style={{ color: '#38bdf8' }}>
+                    {c.processed > 0 ? `${model.currencyCode} ${number(c.costPerShipment, 2)}` : '—'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr className="border-t-2 font-semibold" style={{ borderColor: '#3b82f6', background: '#122338' }}>
+                <td className="px-3 py-2 text-white">Overall</td>
+                <td className="px-3 py-2 text-right font-mono text-white">{number(model.totalProcessed)}</td>
+                <td className="px-3 py-2 text-[10px]" style={{ color: '#64748b' }}>All clients</td>
+                <td className="px-3 py-2 text-right font-mono text-emerald-300">{model.currencyCode} {number(model.totalConsumablesCost, 2)}</td>
+                <td className="px-3 py-2 text-right font-mono text-blue-300">{model.currencyCode} {number(model.totalSalaryCost + model.actualOvertimeCost, 2)}</td>
+                <td className="px-3 py-2 text-right font-mono text-white">{model.currencyCode} {number(model.totalOperatingCost, 2)}</td>
+                <td className="px-3 py-2 text-right font-mono text-sky-300">
+                  {model.totalProcessed > 0 ? `${model.currencyCode} ${number(model.costPerShipment, 2)}` : 'n.a.'}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      )}
     </div>
 
     <TurnaroundAnalytics workspace={workspace} fromDate={fromDate} toDate={toDate} />
@@ -1469,6 +1527,17 @@ function DailyEntry({ workspace, today, workDate, setWorkDate, saving, onSave, o
     }
   };
   const activeConsumables = (workspace.consumables ?? []).filter(item => item.status === 'active');
+  const autoBagQtyByConsumableId = useMemo(() => {
+    const map = new Map<string, number>();
+    activeClients.forEach(client => {
+      if (!client.default_consumable_id) return;
+      const processed = clientValues[client.id]?.processed_units ?? 0;
+      if (processed > 0) {
+        map.set(client.default_consumable_id, (map.get(client.default_consumable_id) ?? 0) + processed);
+      }
+    });
+    return map;
+  }, [activeClients, clientValues]);
   const submit = (status: MailroomDailyEntryStatus) => onSave({
     workDate,
     status,
@@ -1479,7 +1548,7 @@ function DailyEntry({ workspace, today, workDate, setWorkDate, saving, onSave, o
     notes,
     consumables: activeConsumables.flatMap(item => {
       const raw = consumableValues[item.id]?.trim() ?? '';
-      if (item.billing_basis === 'per_shipment' && raw === '') {
+      if (raw === '') {
         return [];
       }
       return [{ consumable_id: item.id, quantity: Math.max(0, Number(raw) || 0) }];
@@ -1542,9 +1611,12 @@ function DailyEntry({ workspace, today, workDate, setWorkDate, saving, onSave, o
             {number(
               activeConsumables.reduce((sum, item) => {
                 const raw = consumableValues[item.id]?.trim() ?? '';
+                const defaultQty = item.billing_basis === 'per_shipment'
+                  ? processedTotal
+                  : (autoBagQtyByConsumableId.get(item.id) ?? 0);
                 const qty = raw !== ''
                   ? Math.max(0, Number(raw) || 0)
-                  : (item.billing_basis === 'per_shipment' ? processedTotal : 0);
+                  : defaultQty;
                 return sum + qty * Number(item.unit_cost);
               }, 0),
               2,
@@ -1565,23 +1637,26 @@ function DailyEntry({ workspace, today, workDate, setWorkDate, saving, onSave, o
             <tbody>
               {activeConsumables.map(item => {
                 const raw = consumableValues[item.id] ?? '';
+                const defaultQty = item.billing_basis === 'per_shipment'
+                  ? processedTotal
+                  : (autoBagQtyByConsumableId.get(item.id) ?? 0);
                 const qty = raw.trim() !== ''
                   ? Math.max(0, Number(raw) || 0)
-                  : (item.billing_basis === 'per_shipment' ? processedTotal : 0);
+                  : defaultQty;
                 const total = qty * Number(item.unit_cost);
                 return (
                   <tr key={item.id} className="border-t" style={{ borderColor: '#1e3a5a' }}>
                     <td className="px-3 py-2 text-white font-medium">{item.name}</td>
                     <td className="px-3 py-2 text-right font-mono" style={{ color: '#94a3b8' }}>{number(Number(item.unit_cost), 3)}</td>
                     <td className="px-3 py-2" style={{ color: '#64748b' }}>
-                      {item.billing_basis === 'per_shipment' ? 'Auto per shipment' : 'Daily count'}
+                      {item.billing_basis === 'per_shipment' ? 'Auto per shipment' : (defaultQty > 0 ? 'Auto from client bag' : 'Manual / none')}
                     </td>
                     <td className="px-3 py-2 text-right">
                       <input
                         type="number"
                         min="0"
                         step="1"
-                        placeholder={item.billing_basis === 'per_shipment' ? String(processedTotal) : '0'}
+                        placeholder={String(defaultQty)}
                         value={raw}
                         onChange={e => setConsumableValues(current => ({ ...current, [item.id]: e.target.value }))}
                         className="w-28 px-2 py-1 rounded text-right font-mono"
@@ -1955,7 +2030,27 @@ function SetupPanel({ workspace, refresh }: { workspace: MailroomWorkspace; refr
                 <div className="text-xs font-medium text-white">{client.name}</div>
                 <div className="text-[10px]" style={{ color: '#64748b' }}>{client.code}</div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label={`${client.name} default bag`}
+                  disabled={saving}
+                  value={client.default_consumable_id ?? ''}
+                  onChange={e => void runSetupChange(async () => {
+                    await productivityService.updateMailroomClient(client.id, { default_consumable_id: e.target.value || null });
+                    await refresh();
+                  }, `Unable to update ${client.name}'s bag selection.`)}
+                  className="px-2 py-1 rounded text-[11px]"
+                  style={fieldStyle}
+                >
+                  <option value="">No bag (labels only)</option>
+                  {(workspace.consumables ?? [])
+                    .filter(c => c.status === 'active' && c.billing_basis === 'manual_qty')
+                    .map(c => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({number(Number(c.unit_cost), 3)})
+                      </option>
+                    ))}
+                </select>
                 <select
                   disabled={saving}
                   value={client.processing_mode}

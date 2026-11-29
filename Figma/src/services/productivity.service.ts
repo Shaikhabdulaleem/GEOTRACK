@@ -5,11 +5,13 @@ import { shiftService } from './shift.service';
 import { transferService, calculateTransferDuration } from './transfer.service';
 import { buildOperationalLaborAllocations } from '../lib/mailroom-operational-cycle';
 import {
+  buildClientCostBreakdown,
   computeDayCostBreakdown,
   getEmployeeDailySalary,
+  type MailroomClientCostSummary,
   type MailroomConsumableCostItem,
 } from '../lib/mailroom-cost-model';
-export { getEmployeeDailySalary, type MailroomConsumableCostItem };
+export { getEmployeeDailySalary, type MailroomClientCostSummary, type MailroomConsumableCostItem };
 import {
   isEmployeeActiveOnDate,
   getApprovedOvertimeMinutes,
@@ -307,6 +309,7 @@ export interface MailroomOperationalModel {
   otPerShipment: number;
   consumablesPerShipment: number;
   consumablesBreakdown: MailroomConsumableCostItem[];
+  clientCosts: MailroomClientCostSummary[];
 }
 
 export interface MailroomDayPreview {
@@ -922,6 +925,13 @@ export function buildMailroomOperationalModel(
       compensations: employeeCompensations,
       monthBasisDays,
       activeConsumables,
+      clientProcessed: workspace.clients
+        .filter(client => client.status === 'active')
+        .map(client => ({
+          clientId: client.id,
+          processed: isFinalized ? (shipmentByClientDate.get(`${client.id}:${date}`)?.processed_units ?? 0) : 0,
+          defaultConsumableId: client.default_consumable_id ?? null,
+        })),
       getExplicitQuantity: itemId => (
         entry
           ? dailyConsumableByEntryItem.get(`${entry.id}:${itemId}`) ?? dailyConsumableByDateItem.get(`${date}:${itemId}`)
@@ -1239,6 +1249,13 @@ export function buildMailroomOperationalModel(
         quantity,
         totalCost: quantity * unitCost,
       };
+    }),
+    clientCosts: buildClientCostBreakdown({
+      clients: workspace.clients,
+      processedByClientId: new Map(clients.map(c => [c.id, c.processed])),
+      activeConsumables,
+      totalLaborCost: officialDays.reduce((sum, day) => sum + day.salaryCost + day.actualOvertimeCost, 0),
+      totalProcessed,
     }),
   };
 }
@@ -1958,7 +1975,7 @@ export const productivityService = {
   async deleteMailroomConsumable(id: string): Promise<void> {
     try {
       await executeQuery(
-        getSupabaseClient().from('mailroom_consumables').delete().eq('id', id),
+        getSupabaseClient().from('mailroom_consumables').delete().eq('id', id).select('id'),
         'Unable to delete consumable.',
       );
     } catch (err) {
