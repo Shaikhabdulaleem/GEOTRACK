@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { TrendingUp, TrendingDown, Minus, RefreshCw, Loader2, AlertCircle, Save, Settings, PackageCheck, Users, Clock, Plus, CalendarDays, ClipboardList, Copy, CheckCircle2, Upload, Calculator, ShieldAlert, Layers, ArrowRight, ArrowLeftRight, Info, Trash2 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LineChart, Line, Legend } from 'recharts';
 import { useAuth } from '../auth/AuthContext';
@@ -32,6 +33,94 @@ function monthEnd(month: string): string {
 
 function shortDay(value: string): string {
   return new Date(`${value}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+}
+
+function readableDate(value: string, includeYear = true): string {
+  return new Date(`${value}T12:00:00Z`).toLocaleDateString('en-GB', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    ...(includeYear ? { year: 'numeric' } : {}),
+    timeZone: 'UTC',
+  });
+}
+
+function TransferDateCredit({ transferId, laborDate, workloadDates }: { transferId: string; laborDate: string; workloadDates: string[] }) {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
+  const tooltipId = `transfer-date-credit-${transferId}`;
+  const firstWorkloadDate = workloadDates[0];
+
+  const showTooltip = () => {
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const width = Math.min(380, window.innerWidth - 24);
+    const maxHeight = Math.min(360, window.innerHeight - 24);
+    const below = rect.bottom + 8;
+    setPosition({
+      left: Math.min(Math.max(12, rect.left), window.innerWidth - width - 12),
+      top: below + maxHeight <= window.innerHeight - 12 ? below : Math.max(12, rect.top - maxHeight - 8),
+    });
+  };
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-describedby={position ? tooltipId : undefined}
+        onMouseEnter={showTooltip}
+        onMouseLeave={() => setPosition(null)}
+        onFocus={showTooltip}
+        onBlur={() => setPosition(null)}
+        className="group min-w-[230px] rounded-lg px-2.5 py-1.5 text-left outline-none transition-colors hover:bg-blue-500/10 focus-visible:ring-2 focus-visible:ring-blue-400/70"
+      >
+        <span className="flex items-center gap-1.5 text-[11px] text-slate-200">
+          <CalendarDays size={12} className="shrink-0 text-blue-400" />
+          <span>Labor worked <strong className="font-semibold text-white">{shortDay(laborDate)}</strong></span>
+        </span>
+        <span className="mt-0.5 flex items-center gap-1.5 pl-[18px] text-[10px] text-slate-400">
+          {workloadDates.length === 1 && firstWorkloadDate
+            ? <>Credited to workload from <strong className="font-semibold text-emerald-300">{shortDay(firstWorkloadDate)}</strong></>
+            : <>Credited to <strong className="font-semibold text-emerald-300">{workloadDates.length} workload dates</strong></>}
+          <Info size={11} className="shrink-0 text-blue-300 opacity-70 group-hover:opacity-100" />
+        </span>
+      </button>
+
+      {position && createPortal(
+        <div
+          id={tooltipId}
+          role="tooltip"
+          className="fixed z-[100] max-h-[min(360px,calc(100vh-24px))] w-[min(380px,calc(100vw-24px))] overflow-y-auto rounded-xl border border-blue-400/40 bg-[#081424] p-3.5 text-left shadow-2xl"
+          style={{ left: position.left, top: position.top }}
+        >
+          <div className="flex items-start gap-2.5">
+            <CalendarDays size={15} className="mt-0.5 shrink-0 text-blue-400" />
+            <div>
+              <div className="text-xs font-semibold text-white">Labor and workload date allocation</div>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
+                This employee worked the transferred hours on <strong className="text-white">{readableDate(laborDate)}</strong>.
+              </p>
+            </div>
+          </div>
+          <div className="mt-3 rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-3 py-2.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-300">Shipment workload credited</div>
+            {workloadDates.length > 0 ? (
+              <ul className="mt-1.5 space-y-1 text-[11px] text-slate-200">
+                {workloadDates.map(date => <li key={date}>• {readableDate(date)}</li>)}
+              </ul>
+            ) : (
+              <div className="mt-1.5 text-[11px] text-slate-400">No workload date was assigned.</div>
+            )}
+          </div>
+          <p className="mt-2.5 text-[10px] leading-relaxed text-slate-400">
+            Labor or overtime completed on the following day remains credited to the original shipment workload date.
+          </p>
+        </div>,
+        document.body,
+      )}
+    </>
+  );
 }
 
 function number(value: number, digits = 0): string {
@@ -185,7 +274,10 @@ function OperationsDashboard({
                 <th className="text-left px-3.5 py-2">Home Dept</th>
                 <th className="text-left px-3.5 py-2">Assigned To</th>
                 <th className="text-center px-3.5 py-2">Impact on Mailroom</th>
-                <th className="text-left px-3.5 py-2">Labor Date → Workload Date</th>
+                <th className="text-left px-3.5 py-2">
+                  <span className="block text-slate-300">Labor timing &amp; workload credit</span>
+                  <span className="block text-[9px] font-normal text-slate-500">Hover a date summary for the full breakdown</span>
+                </th>
                 <th className="text-right px-3.5 py-2">Regular Hrs</th>
                 <th className="text-right px-3.5 py-2">Overtime Hrs</th>
                 <th className="text-right px-3.5 py-2">Total Hours</th>
@@ -214,8 +306,8 @@ function OperationsDashboard({
                       </span>
                     )}
                   </td>
-                  <td className="px-3.5 py-2 font-mono text-slate-300">
-                    {item.date} → {item.creditedWorkDates.join(', ')}
+                  <td className="px-2 py-1 font-sans text-slate-300">
+                    <TransferDateCredit transferId={item.id} laborDate={item.date} workloadDates={item.creditedWorkDates} />
                   </td>
                   <td className="px-3.5 py-2 text-right font-mono text-white">{item.regularHours}h</td>
                   <td className="px-3.5 py-2 text-right font-mono text-amber-300">{item.overtimeHours > 0 ? `+${item.overtimeHours}h OT` : '—'}</td>
