@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "lint": "node scripts/lint.mjs",
-    "test": "node --experimental-strip-types --test tests/production-config.test.mjs tests/aymakan-import.test.ts tests/inactive-employee-attendance-productivity.test.ts tests/shift-scheduler-inactive-offday.test.ts tests/department-manager-access.test.ts tests/fc-productivity.test.ts tests/employee-transfer.test.ts tests/off-day-corrections-overtime.test.ts tests/payroll-module.test.ts tests/mailroom-cost-per-shipment.test.ts",
+    "test": "node --experimental-strip-types --test tests/production-config.test.mjs tests/aymakan-import.test.ts tests/inactive-employee-attendance-productivity.test.ts tests/shift-scheduler-inactive-offday.test.ts tests/department-manager-access.test.ts tests/fc-productivity.test.ts tests/employee-transfer.test.ts tests/off-day-corrections-overtime.test.ts tests/payroll-module.test.ts tests/mailroom-cost-per-shipment.test.ts tests/attendance-overtime-reports.test.ts",
     "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build",
     "test:supabase": "node --env-file-if-exists=.env.local scripts/check-supabase.mjs",
     "format": "oxfmt"
@@ -17,6 +17,7 @@
   "dependencies": {
     "@supabase/supabase-js": "2.117.2",
     "@types/leaflet": "^1.9.22",
+    "exceljs": "^4.4.0",
     "leaflet": "^1.9.4",
     "lucide-react": "^1.48.0",
     "papaparse": "^5.7.1",

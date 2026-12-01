@@ -1,4 +1,6 @@
+import ExcelJS from 'exceljs';
 import { getSupabaseClient } from '../lib/supabase';
+import { buildAttendanceReportWorkbook, type AttendanceRawRow } from '../lib/attendance-report-excel';
 import { shiftService } from './shift.service';
 
 export interface ReportFilters {
@@ -35,7 +37,7 @@ function jsonToCsv(items: any[]): string {
 /**
  * Triggers a browser download of the given content.
  */
-function downloadFile(content: string, filename: string, mimeType: string) {
+function downloadFile(content: BlobPart, filename: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });
   const url = window.URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -113,15 +115,69 @@ export const reportService = {
       case 'employee_attendance_history': {
         const data = await queryBatched<any>(batchIds => client
           .from('attendance_records')
-          .select('employee_id, attendance_date, check_in_at, check_out_at, status, source, geofence_validated')
+          .select('id, employee_id, attendance_date, check_in_at, check_out_at, status, source, geofence_validated')
           .eq('organization_id', organizationId)
           .gte('attendance_date', filters.fromDate)
           .lte('attendance_date', filters.toDate)
           .in('employee_id', batchIds)
           .order('attendance_date', { ascending: false }));
+
+        if (reportId === 'attendance_report' && format === 'Excel') {
+          if (data.length === 0) {
+            throw new Error('No data found for the selected filters.');
+          }
+          const attendanceIds = data.map(r => r.id).filter(Boolean) as string[];
+          const approvedOvertimeMinutesByEmployee: Record<string, number> = {};
+          for (let i = 0; i < attendanceIds.length; i += batchSize) {
+            const { data: otData, error: otErr } = await client
+              .from('overtime_records')
+              .select('employee_id, approved_minutes, status')
+              .eq('organization_id', organizationId)
+              .eq('status', 'approved')
+              .in('attendance_record_id', attendanceIds.slice(i, i + batchSize));
+            if (otErr) throw otErr;
+            for (const ot of (otData as any[]) || []) {
+              approvedOvertimeMinutesByEmployee[ot.employee_id] =
+                (approvedOvertimeMinutesByEmployee[ot.employee_id] ?? 0) + (ot.approved_minutes ?? 0);
+            }
+          }
+
+          const rawRows: AttendanceRawRow[] = data.map(r => {
+            const e = empMap.get(r.employee_id) as any;
+            return {
+              employee_id: r.employee_id,
+              employee_code: e?.employee_code || '',
+              employee_name: e?.full_name || 'Unknown',
+              department: Array.isArray(e?.department) ? e.department[0]?.name : e?.department?.name || '',
+              site: Array.isArray(e?.branch) ? e.branch[0]?.name : e?.branch?.name || '',
+              attendance_date: r.attendance_date,
+              check_in: r.check_in_at ? new Date(r.check_in_at).toLocaleTimeString() : '',
+              check_out: r.check_out_at ? new Date(r.check_out_at).toLocaleTimeString() : '',
+              status: r.status || '',
+              source: r.source || '',
+              geofence_validated: r.geofence_validated ?? '',
+            };
+          });
+
+          const workbook = await buildAttendanceReportWorkbook({
+            fromDate: filters.fromDate,
+            toDate: filters.toDate,
+            rawRows,
+            approvedOvertimeMinutesByEmployee,
+          });
+          const buffer = await workbook.xlsx.writeBuffer();
+          const filename = `${reportId}_${filters.fromDate}_${filters.toDate}`;
+          downloadFile(
+            buffer,
+            `${filename}.xlsx`,
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          );
+          return;
+        }
           
         reportData = data.map(r => {
-          const base = enrich(r);
+          const { id: _id, ...rest } = r;
+          const base = enrich(rest);
           delete base.employee_id;
           return {
             ...base,
@@ -214,16 +270,36 @@ export const reportService = {
       }
       
       case 'overtime_report': {
-        const data = await queryBatched<any>(batchIds => client
-          .from('overtime_records')
-          .select('employee_id, work_date, requested_minutes, approved_minutes, status, reason')
+        const attendanceRows = await queryBatched<{ id: string; attendance_date: string }>(batchIds => client
+          .from('attendance_records')
+          .select('id, attendance_date')
           .eq('organization_id', organizationId)
-          .gte('work_date', filters.fromDate)
-          .lte('work_date', filters.toDate)
+          .gte('attendance_date', filters.fromDate)
+          .lte('attendance_date', filters.toDate)
           .in('employee_id', batchIds));
-          
-        reportData = data.map(r => {
-          const base = enrich(r);
+
+        const attDateMap = new Map(attendanceRows.map(a => [a.id, a.attendance_date]));
+        const attIds = attendanceRows.map(a => a.id);
+        const otRows: any[] = [];
+        for (let i = 0; i < attIds.length; i += batchSize) {
+          const { data, error } = await client
+            .from('overtime_records')
+            .select('employee_id, attendance_record_id, requested_minutes, approved_minutes, status, reason')
+            .eq('organization_id', organizationId)
+            .in('attendance_record_id', attIds.slice(i, i + batchSize));
+          if (error) throw error;
+          if (data) otRows.push(...data);
+        }
+
+        reportData = otRows.map(r => {
+          const base = enrich({
+            employee_id: r.employee_id,
+            work_date: attDateMap.get(r.attendance_record_id) ?? '',
+            requested_minutes: r.requested_minutes,
+            approved_minutes: r.approved_minutes,
+            status: r.status,
+            reason: r.reason,
+          });
           delete base.employee_id;
           return base;
         });
@@ -295,12 +371,39 @@ export const reportService = {
 
     const filename = `${reportId}_${filters.fromDate}_${filters.toDate}`;
 
-    if (format === 'CSV' || format === 'Excel') {
+    if (format === 'CSV') {
       const csvStr = jsonToCsv(reportData);
-      // For excel compatibility with UTF8
-      const bom = '\uFEFF'; 
-      const mime = format === 'Excel' ? 'application/vnd.ms-excel' : 'text/csv;charset=utf-8;';
-      downloadFile(bom + csvStr, `${filename}.csv`, mime);
+      const bom = '\uFEFF';
+      downloadFile(bom + csvStr, `${filename}.csv`, 'text/csv;charset=utf-8;');
+    } else if (format === 'Excel') {
+      const workbook = new ExcelJS.Workbook();
+      const sheet = workbook.addWorksheet('Report', {
+        views: [{ state: 'frozen', ySplit: 1 }],
+      });
+      const headers = Object.keys(reportData[0]);
+      const headerRow = sheet.addRow(headers);
+      headerRow.eachCell(cell => {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF156082' } };
+        cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+      });
+      for (const row of reportData) {
+        sheet.addRow(headers.map(h => row[h] ?? ''));
+      }
+      headers.forEach((h, idx) => {
+        const col = sheet.getColumn(idx + 1);
+        let maxLen = h.length;
+        col.eachCell({ includeEmpty: false }, cell => {
+          const len = String(cell.value ?? '').length;
+          if (len > maxLen) maxLen = len;
+        });
+        col.width = Math.min(40, Math.max(14, maxLen + 4));
+      });
+      const buffer = await workbook.xlsx.writeBuffer();
+      downloadFile(
+        buffer,
+        `${filename}.xlsx`,
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
     } else if (format === 'PDF') {
       // PDF export framework stub (could use jsPDF or backend PDF generation)
       throw new Error('PDF export is structurally supported but requires a PDF rendering library.');
