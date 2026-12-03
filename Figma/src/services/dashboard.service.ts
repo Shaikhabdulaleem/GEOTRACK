@@ -80,6 +80,16 @@ function isMissingScheduleResolver(error: unknown): boolean {
     && cause.message?.includes('resolve_employee_schedule') === true;
 }
 
+/**
+ * True when a direct `.rpc()` call failed because the function is absent from the
+ * database (PostgREST PGRST202). Lets the dashboard degrade a single widget
+ * instead of blanking the whole page when prod migration drift leaves an RPC out.
+ */
+function isMissingRpc(error: unknown, fnName: string): boolean {
+  const e = error as { code?: string; message?: string } | null;
+  return e?.code === 'PGRST202' && (e.message?.includes(fnName) ?? false);
+}
+
 export const dashboardService = {
   /**
    * Efficiently aggregates dashboard KPIs using targeted SELECTs.
@@ -279,8 +289,16 @@ export const dashboardService = {
       p_manager_id: filters.managerId || null,
       p_employee_id: filters.employeeId || null,
     });
-    if (trendError) throw trendError;
-    const trends = trendData as unknown as DashboardTrends;
+    let trends: DashboardTrends = { attendance: [], overtime: [], productivity: [], geofence: [] };
+    if (trendError) {
+      // A missing trends RPC (prod migration drift) must not blank the whole
+      // dashboard — the KPI counts above come from direct table reads and stay
+      // valid; only the 7-day trend charts fall back to empty.
+      if (!isMissingRpc(trendError, 'get_dashboard_trends')) throw trendError;
+      logger.warn('get_dashboard_trends RPC unavailable; dashboard trend charts will be empty.', { error: trendError });
+    } else {
+      trends = trendData as unknown as DashboardTrends;
+    }
     const attendanceTrend = trends.attendance;
     const otTrend = trends.overtime;
     const productivityTrend = trends.productivity;
@@ -645,7 +663,13 @@ export const dashboardService = {
     const { data, error } = await client.rpc('get_active_geofence_breaches', {
       p_organization_id: organizationId,
     });
-    if (error) throw error;
+    if (error) {
+      // Missing breach detector (prod migration drift) → show no live breaches
+      // rather than crashing the dashboard that renders this panel.
+      if (!isMissingRpc(error, 'get_active_geofence_breaches')) throw error;
+      logger.warn('get_active_geofence_breaches RPC unavailable; no live breaches will be shown.', { error });
+      return [];
+    }
     return ((data ?? []) as Array<{
       breach_id: string;
       employee_id: string;
