@@ -315,3 +315,16 @@ test('FC manpower dashboard deducts transferred-out regular hours and OT without
   assert.equal(alAmin?.regularHours, 4.5);
   assert.equal(model.transferredLabor.length, 3);
 });
+
+test('Keep for OT off-day work counts as OT Done only once approved', () => {
+  const build = (otStatus: 'pending' | 'approved') => buildFcManpowerDashboard({
+    standards: [],
+    employees: [{ id: 'e1', full_name: 'A', employee_code: 'E1', status: 'active' }],
+    manpowerDays: [{ work_date: '2026-11-15', available_hours: 8 }],
+    attendance: [{ id: 'a1', employee_id: 'e1', attendance_date: '2026-11-15', worked_minutes: 480, overtime_minutes: 480, approval_status: 'pending' }],
+    overtimeRecords: [{ employee_id: 'e1', attendance_record_id: 'a1', requested_minutes: 480, approved_minutes: null, status: otStatus }],
+    offDayCompensations: [{ id: 'e1_2026-11-15', employee_id: 'e1', work_date: '2026-11-15', compensation_type: 'overtime' }],
+  } as unknown as FcWorkspace);
+  assert.equal(build('pending').actualOvertimeHours, 0);
+  assert.equal(build('approved').actualOvertimeHours, 8);
+});

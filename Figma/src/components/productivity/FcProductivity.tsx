@@ -5,7 +5,7 @@ import { parseFcOrdersFile, type FcImportPreview } from '../../lib/fc-orders-imp
 import { parseFcOperationalFiles, type FcOperationalImportPreview } from '../../lib/fc-operational-import';
 import { fcProductivityService, type FcAdhocTaskInput, type FcCapacityMetricInput, type FcSellerSupplementInput, type FcWorkspace } from '../../services/fc-productivity.service';
 import { buildFcDashboard, buildFcDayPreview, buildFcManpowerDashboard, type FcChannelFilter } from '../../lib/fc-productivity-model';
-import { getEffectiveApprovedOvertimeMinutes, getOffDayOvertimeHours, isEmployeeActiveOnDate } from '../../lib/employee-status';
+import { getEffectiveApprovedOvertimeMinutes, isEmployeeActiveOnDate } from '../../lib/employee-status';
 import type { EmployeeProfileRow, FcDailyManpowerProductivityRow } from '../../types/database';
 import FcCalculatorCard from './FcCalculatorCard';
 import FcSetupPanel from './FcSetupPanel';
@@ -727,7 +727,6 @@ function ManpowerEntry({ organizationId, weekStart, selectedDate, fromDate, toDa
     const threePlRate = workspace.settings?.overtime_hourly_cost_3pl ?? 0;
     const attendance = workspace.attendance ?? [];
     const overtimeRecords = workspace.overtimeRecords ?? [];
-    const offDayComps = workspace.offDayCompensations ?? [];
 
     return workspace.employees
       .filter(emp => isEmployeeActiveOnDate(emp as EmployeeProfileRow, workDate))
@@ -753,15 +752,13 @@ function ManpowerEntry({ organizationId, weekStart, selectedDate, fromDate, toDa
           attendance,
           overtimeRecords,
         );
-        const offHrs = status === 'rejected' ? 0 : getOffDayOvertimeHours(emp.id, workDate, offDayComps);
-        const otHours = Math.max(effectiveMinutes / 60, offHrs);
-        const approvedHours = Math.max(approvedMinutes / 60, offHrs);
+        const otHours = effectiveMinutes / 60;
+        const approvedHours = approvedMinutes / 60;
         const requestedHours = requestedMinutes / 60;
         const rate = s?.overtime_hourly_cost != null && Number(s.overtime_hourly_cost) > 0
           ? Number(s.overtime_hourly_cost)
           : (s?.employment_source === '3pl' ? threePlRate : ownRate) || (ownRate || threePlRate || 0);
         const approvedCost = otHours * rate;
-        const derivedStatus = status === 'none' && otHours > 0 ? 'approved' : status;
 
         return {
           id: emp.id,
@@ -779,7 +776,7 @@ function ManpowerEntry({ organizationId, weekStart, selectedDate, fromDate, toDa
           requestedHours,
           approvedHours,
           otHours,
-          status: derivedStatus,
+          status,
           hourlyRate: rate,
           approvedCost,
         };

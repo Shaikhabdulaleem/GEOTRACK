@@ -185,7 +185,7 @@ test('Productivity Overtime Tracking accurately credits employee active Nov 1-17
   assert.equal(isEmployeeActiveInMonth(employeeDeactivatedNov18, 2026, 11), false);
 });
 
-test('Overtime tracking reflects Keep for OT off-day work in OT Done (Approved)', () => {
+test('Keep for OT off-day hours are derived from attendance or scheduled shift', () => {
   const compensations: OffDayCompensationRecord[] = [
     {
       id: 'emp-palash_2026-11-20',
