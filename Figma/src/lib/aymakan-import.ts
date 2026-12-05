@@ -71,6 +71,10 @@ export interface AymakanTurnaroundMetric {
   shipment_count: number;
   timed_shipment_count: number;
   assumed_shift_count: number;
+  within_cutoff_minutes: number;
+  within_cutoff_count: number;
+  out_cutoff_minutes: number;
+  out_cutoff_count: number;
 }
 
 export type AymakanImportGroup = 'receiving' | 'validation';
@@ -547,6 +551,17 @@ export function normalizeTurnaroundDestination(
   return 'Other cities';
 }
 
+// Linehaul cutoff for a shipment, from its turnaround start date (YYYY-MM-DD).
+// RUH breaches after next-day 11:00; everything else uses same-day 17:00 only
+// as the assumed handover for missing timestamps (never a breach). Built with
+// Date.UTC to match the UTC-anchored handover timestamps (getUTCHours).
+function lmdCutoffMs(startDateIso: string, warehouse: TurnaroundDestinationBucket): number {
+  const [y, m, d] = startDateIso.split('-').map(Number);
+  return warehouse === 'RUH'
+    ? Date.UTC(y, m - 1, d + 1, 11, 0, 0)
+    : Date.UTC(y, m - 1, d, 17, 0, 0);
+}
+
 export function aggregateAymakanTurnaroundMetrics(
   snapshot: AymakanShipmentSnapshot,
   clients: AymakanClientDefinition[],
@@ -592,10 +607,29 @@ export function aggregateAymakanTurnaroundMetrics(
       shipment_count: 0,
       timed_shipment_count: 0,
       assumed_shift_count: 0,
+      within_cutoff_minutes: 0,
+      within_cutoff_count: 0,
+      out_cutoff_minutes: 0,
+      out_cutoff_count: 0,
     };
     if (timed) {
       metric.total_minutes += (handover! - start!) / 60000;
       metric.timed_shipment_count += 1;
+    }
+    // Cutoff split: RUH breaches after next-day 11:00; others never breach.
+    // Missing handover is assumed handed over exactly at the cutoff (within).
+    if (start != null && startDate != null) {
+      const cutoff = lmdCutoffMs(startDate, warehouse);
+      const effectiveHandover = handover ?? cutoff;
+      const cutoffMinutes = Math.max(0, (effectiveHandover - start) / 60000);
+      const outOfCutoff = warehouse === 'RUH' && handover != null && handover > cutoff;
+      if (outOfCutoff) {
+        metric.out_cutoff_minutes += cutoffMinutes;
+        metric.out_cutoff_count += 1;
+      } else {
+        metric.within_cutoff_minutes += cutoffMinutes;
+        metric.within_cutoff_count += 1;
+      }
     }
     metric.shipment_count += 1;
     if (assumed) metric.assumed_shift_count += 1;
