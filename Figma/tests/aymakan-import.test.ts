@@ -232,6 +232,28 @@ test('calculates turnaround from receiving or validation and groups by destinati
   assert.equal(totals.clients.find(row => row.client_code === 'URPAY')?.jnt_units, 2);
 });
 
+test('splits turnaround by linehaul cutoff (RUH next-day 11:00; others always within; missing assumed at cutoff)', () => {
+  const snapshot = parseAymakanCsv([
+    'Tracking,Customer,Receiving Date,Validation Date,LMD Handed Over At,Destination WH,Status,3PL Provider',
+    'B-1,Barq,11/18/2026 08:00,,11/19/2026 10:00,RUH,Delivered,', // within: before next-day 11:00
+    'B-2,Barq,11/18/2026 08:00,,11/19/2026 12:00,RUH,Delivered,', // out: after next-day 11:00
+    'B-3,Barq,11/18/2026 08:00,,,RUH,Delivered,',                 // missing: assumed at 11/19 11:00 -> within
+    'B-4,Barq,11/18/2026 08:00,,11/18/2026 23:00,JED,Delivered,', // non-RUH late evening -> within
+  ].join('\n'));
+  const metrics = aggregateAymakanTurnaroundMetrics(snapshot, clients, '2026-11-18');
+
+  const sum = (key: 'within_cutoff_minutes' | 'within_cutoff_count' | 'out_cutoff_minutes' | 'out_cutoff_count') =>
+    metrics.reduce((acc, row) => acc + row[key], 0);
+
+  assert.equal(sum('within_cutoff_count'), 3);          // B-1, B-3, B-4
+  assert.equal(sum('out_cutoff_count'), 1);             // B-2
+  assert.equal(sum('within_cutoff_minutes'), 1560 + 1620 + 900);
+  assert.equal(sum('out_cutoff_minutes'), 1680);
+  // Non-RUH is never out of cutoff.
+  const jed = metrics.find(row => row.warehouse_code === 'JED');
+  assert.equal(jed?.out_cutoff_count, 0);
+});
+
 test('counts MR-On hold returns by Updated At and excludes duplicate tracking numbers', () => {
   const snapshot = parseAymakanCsv([
     'Tracking,Customer,Receiving Date,Validation Date,Updated At,Status',
