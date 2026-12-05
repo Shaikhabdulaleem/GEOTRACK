@@ -715,6 +715,10 @@ export interface MailroomDailyTurnaroundMetricRow {
   shipment_count: number;
   timed_shipment_count?: number;
   assumed_shift_count?: number;
+  within_cutoff_minutes?: number;
+  within_cutoff_count?: number;
+  out_cutoff_minutes?: number;
+  out_cutoff_count?: number;
   updated_at: string;
 }
 
