@@ -2,7 +2,6 @@ import type { FcWorkspace } from '../services/fc-productivity.service';
 import type { EmployeeProfileRow, EmployeeTransferItem, FcActivityStandardRow, FcDailyManpowerProductivityRow, ResolvedScheduleRow } from '../types/database.ts';
 import {
   getEffectiveApprovedOvertimeMinutes,
-  getOffDayOvertimeHours,
   isEmployeeActiveOnDate,
 } from './employee-status.ts';
 import { calculateTransferDuration } from './transfer-model.ts';
@@ -154,7 +153,7 @@ export interface FcEmployeeOvertimeSummary {
   otRate: number;
   approvedOvertimeCost: number;
   daysCount: number;
-  source: 'overtime_record' | 'off_day_compensation' | 'transfer';
+  source: 'overtime_record' | 'transfer';
 }
 
 export interface FcOvertimeAllocation {
@@ -308,21 +307,13 @@ function resolveFcTransferSplit(
   } else {
     const attendance = workspace.attendance ?? [];
     const overtimeRecords = workspace.overtimeRecords ?? [];
-    const offDayComps = workspace.offDayCompensations ?? [];
-    const { approvedMinutes, status } = getEffectiveApprovedOvertimeMinutes(
+    const { effectiveMinutes } = getEffectiveApprovedOvertimeMinutes(
       t.employee_id,
       t.transfer_date,
       attendance,
       overtimeRecords,
     );
-    const sched = workspace.schedules?.[t.employee_id]?.find(row => row.work_date === t.transfer_date);
-    const schedHours = netScheduleHours(sched, workspace.settings?.standard_hours_per_day ?? 8);
-    const workedHours = attendance
-      .filter(a => a.employee_id === t.employee_id && a.attendance_date === t.transfer_date)
-      .reduce((sum, a) => sum + (a.worked_minutes || 0) / 60, 0);
-    const offDayOtMin = Math.round(getOffDayOvertimeHours(t.employee_id, t.transfer_date, offDayComps, schedHours, workedHours) * 60);
-    const approvedOtMin = status === 'approved' ? approvedMinutes : 0;
-    otMin = Math.min(rawNetMin, Math.max(approvedOtMin, offDayOtMin));
+    otMin = Math.min(rawNetMin, effectiveMinutes);
   }
 
   const regMin = Math.max(0, rawNetMin - otMin);
@@ -404,7 +395,6 @@ export function buildFcManpowerDashboard(workspace: FcWorkspace, channelFilter: 
 
   const attendance = workspace.attendance ?? [];
   const overtimeRecords = workspace.overtimeRecords ?? [];
-  const offDayComps = workspace.offDayCompensations ?? [];
   const allDates = [...new Set(workspace.manpowerDays.map(d => d.work_date))];
 
   allDates.forEach(date => {
@@ -413,16 +403,6 @@ export function buildFcManpowerDashboard(workspace: FcWorkspace, channelFilter: 
       const otRes = getEffectiveApprovedOvertimeMinutes(emp.id, date, attendance, overtimeRecords);
       if (otRes.effectiveMinutes > 0) {
         addOtEntry(date, emp.id, otRes.effectiveMinutes / 60, 'overtime_record');
-      } else if (otRes.status !== 'rejected') {
-        const sched = workspace.schedules?.[emp.id]?.find(row => row.work_date === date);
-        const schedHours = netScheduleHours(sched, workspace.settings?.standard_hours_per_day ?? 8);
-        const workedHours = attendance
-          .filter(a => a.employee_id === emp.id && a.attendance_date === date)
-          .reduce((sum, a) => sum + (a.worked_minutes || 0) / 60, 0);
-        const offHrs = getOffDayOvertimeHours(emp.id, date, offDayComps, schedHours, workedHours);
-        if (offHrs > 0) {
-          addOtEntry(date, emp.id, offHrs, 'off_day_compensation');
-        }
       }
     });
   });

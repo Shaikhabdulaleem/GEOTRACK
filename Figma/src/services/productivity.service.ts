@@ -673,30 +673,27 @@ export function buildMailroomOperationalModel(
 
   const getAttributedOvertimeHours = (employeeId: string, workDate: string): number =>
     laborAllocationsFor(workDate).reduce((total, { laborDate, share }) => {
-      const { effectiveMinutes, status } = getEffectiveApprovedOvertimeMinutes(
+      // Only approved OT counts; "Keep for OT" on an off-day is not an approval.
+      const { effectiveMinutes } = getEffectiveApprovedOvertimeMinutes(
         employeeId,
         laborDate,
         workspace.attendance,
         workspace.overtimeRecords ?? [],
       );
-      const approvedHours = status === 'rejected' ? 0 : effectiveMinutes / 60;
-      const offDayHours = getOffDayOtHours(employeeId, laborDate);
-      return total + Math.max(approvedHours, offDayHours) * share;
+      return total + (effectiveMinutes / 60) * share;
     }, 0);
 
   const getTransferOvertimeMinutes = (transfer: EmployeeTransferItem, rawNetMin: number): number => {
     if ((transfer.overtime_minutes || 0) > 0) {
       return Math.min(rawNetMin, transfer.overtime_minutes || 0);
     }
-    const { approvedMinutes, status } = getEffectiveApprovedOvertimeMinutes(
+    const { effectiveMinutes } = getEffectiveApprovedOvertimeMinutes(
       transfer.employee_id,
       transfer.transfer_date,
       workspace.attendance,
       workspace.overtimeRecords ?? [],
     );
-    const offDayOtMin = Math.round(getOffDayOtHours(transfer.employee_id, transfer.transfer_date) * 60);
-    const approvedOtMin = status === 'approved' ? approvedMinutes : 0;
-    return Math.min(rawNetMin, Math.max(approvedOtMin, offDayOtMin));
+    return Math.min(rawNetMin, effectiveMinutes);
   };
 
   const days = dates.map(date => {
@@ -1417,13 +1414,8 @@ export function buildMailroomDayPreview(
     if (setting?.labor_class !== 'dlp') return;
     if (!isEmployeeActiveOnDate(employee, workDate)) return;
 
-    const { effectiveMinutes, status } = getEffectiveApprovedOvertimeMinutes(employee.id, workDate, workspace.attendance, workspace.overtimeRecords ?? []);
-    let hours = status === 'rejected' ? 0 : effectiveMinutes / 60;
-
-    const offDayOt = getOffDayOtHours(employee.id, workDate);
-    if (offDayOt > 0) {
-      hours = Math.max(hours, offDayOt);
-    }
+    const { effectiveMinutes } = getEffectiveApprovedOvertimeMinutes(employee.id, workDate, workspace.attendance, workspace.overtimeRecords ?? []);
+    const hours = effectiveMinutes / 60;
 
     if (hours > 0) {
       const rate = getEmployeeOtRate(setting, workspace.settings);
