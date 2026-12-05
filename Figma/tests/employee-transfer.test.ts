@@ -455,7 +455,13 @@ test('Mailroom transferred workforce surfaces approved overtime from overtime_re
   assert.equal(approved.status, 'approved');
   assert.equal(approved.approvedMinutes, 120);
 
-  assert.match(prodServiceCode, /getTransferOvertimeMinutes/);
-  assert.match(prodServiceCode, /const otM = getTransferOvertimeMinutes\(t, duration\) \* share/);
-  assert.match(prodServiceCode, /const otMin = getTransferOvertimeMinutes\(t, rawNetMin\) \* totalShare/);
+  assert.match(prodServiceCode, /splitTransferMinutes\(rawNetMin, transfer\.overtime_minutes/);
+});
+
+test('OT entered on a transfer counts only up to approved OT and never becomes regular time', async () => {
+  const { splitTransferMinutes } = await import('../src/lib/employee-status.ts');
+  assert.deepEqual(splitTransferMinutes(210, 120, 0), { otMinutes: 0, regularMinutes: 90 });
+  assert.deepEqual(splitTransferMinutes(210, 120, 60), { otMinutes: 60, regularMinutes: 90 });
+  assert.deepEqual(splitTransferMinutes(210, 120, 300), { otMinutes: 120, regularMinutes: 90 });
+  assert.deepEqual(splitTransferMinutes(210, 0, 60), { otMinutes: 60, regularMinutes: 150 });
 });

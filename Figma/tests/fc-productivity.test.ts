@@ -276,9 +276,13 @@ test('FC manpower dashboard deducts transferred-out regular hours and OT without
       overtime_hourly_cost_own: 25,
       overtime_hourly_cost_3pl: 20,
     },
+    attendance: [
+      { id: 'a1', employee_id: 'e1', attendance_date: '2026-11-28', worked_minutes: 683, overtime_minutes: 203, approval_status: 'approved' },
+      { id: 'a3', employee_id: 'e3', attendance_date: '2026-11-28', worked_minutes: 689, overtime_minutes: 209, approval_status: 'approved' },
+    ],
     overtimeRecords: [
-      { employee_id: 'e1', work_date: '2026-11-28', overtime_minutes: 203, status: 'approved' },
-      { employee_id: 'e3', work_date: '2026-11-28', overtime_minutes: 209, status: 'approved' },
+      { employee_id: 'e1', attendance_record_id: 'a1', requested_minutes: 203, approved_minutes: 203, status: 'approved' },
+      { employee_id: 'e3', attendance_record_id: 'a3', requested_minutes: 209, approved_minutes: 209, status: 'approved' },
     ],
     transfers: [
       {
