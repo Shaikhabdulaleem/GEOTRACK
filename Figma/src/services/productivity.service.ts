@@ -17,6 +17,7 @@ import {
   getApprovedOvertimeMinutes,
   getEffectiveApprovedOvertimeMinutes,
   getOffDayOvertimeHours,
+  splitTransferMinutes,
   type EmployeeApprovedOvertimeResult,
   type OffDayCompensationRecord,
   type OffDayCompensationType,
@@ -683,17 +684,14 @@ export function buildMailroomOperationalModel(
       return total + (effectiveMinutes / 60) * share;
     }, 0);
 
-  const getTransferOvertimeMinutes = (transfer: EmployeeTransferItem, rawNetMin: number): number => {
-    if ((transfer.overtime_minutes || 0) > 0) {
-      return Math.min(rawNetMin, transfer.overtime_minutes || 0);
-    }
+  const getTransferSplit = (transfer: EmployeeTransferItem, rawNetMin: number) => {
     const { effectiveMinutes } = getEffectiveApprovedOvertimeMinutes(
       transfer.employee_id,
       transfer.transfer_date,
       workspace.attendance,
       workspace.overtimeRecords ?? [],
     );
-    return Math.min(rawNetMin, effectiveMinutes);
+    return splitTransferMinutes(rawNetMin, transfer.overtime_minutes || 0, effectiveMinutes);
   };
 
   const days = dates.map(date => {
@@ -787,9 +785,9 @@ export function buildMailroomOperationalModel(
       const duration = t.status === 'completed'
         ? t.transferred_minutes
         : (t.transfer_date === today ? calculateTransferDuration(t.start_time, null, t.break_minutes).netMinutes : 0);
-      const allocatedDuration = duration * share;
-      const otM = getTransferOvertimeMinutes(t, duration) * share;
-      const regM = Math.max(0, allocatedDuration - otM);
+      const split = getTransferSplit(t, duration);
+      const otM = split.otMinutes * share;
+      const regM = split.regularMinutes * share;
       const regH = Math.round((regM / 60) * 10) / 10;
       const otH = Math.round((otM / 60) * 10) / 10;
 
@@ -1148,8 +1146,9 @@ export function buildMailroomOperationalModel(
       ? t.transferred_minutes
       : (t.transfer_date === today ? calculateTransferDuration(t.start_time, null, t.break_minutes).netMinutes : 0);
     const netMin = rawNetMin * totalShare;
-    const otMin = getTransferOvertimeMinutes(t, rawNetMin) * totalShare;
-    const regMin = Math.max(0, netMin - otMin);
+    const split = getTransferSplit(t, rawNetMin);
+    const otMin = split.otMinutes * totalShare;
+    const regMin = split.regularMinutes * totalShare;
     return [{
       id: t.id,
       employeeId: t.employee_id,

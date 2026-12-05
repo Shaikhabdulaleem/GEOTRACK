@@ -149,6 +149,16 @@ export function getEffectiveApprovedOvertimeMinutes(
   return { effectiveMinutes, ...result };
 }
 
+/**
+ * Splits transferred minutes into regular and counted OT. OT declared on a transfer is never
+ * regular time, but only counts as OT done up to the employee's approved minutes.
+ */
+export function splitTransferMinutes(rawMinutes: number, declaredOtMinutes: number, approvedOtMinutes: number) {
+  const declared = Math.min(rawMinutes, declaredOtMinutes);
+  const otMinutes = Math.min(declared > 0 ? declared : rawMinutes, approvedOtMinutes);
+  return { otMinutes, regularMinutes: Math.max(0, rawMinutes - Math.max(declared, otMinutes)) };
+}
+
 export type OffDayCompensationType = 'pending' | 'overtime' | 'comp_off';
 
 export interface OffDayCompensationRecord {

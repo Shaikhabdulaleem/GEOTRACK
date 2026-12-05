@@ -3,6 +3,7 @@ import type { EmployeeProfileRow, EmployeeTransferItem, FcActivityStandardRow, F
 import {
   getEffectiveApprovedOvertimeMinutes,
   isEmployeeActiveOnDate,
+  splitTransferMinutes,
 } from './employee-status.ts';
 import { calculateTransferDuration } from './transfer-model.ts';
 
@@ -301,22 +302,13 @@ function resolveFcTransferSplit(
 
   if (rawNetMin <= 0) return { regHours: 0, otHours: 0, totalHours: 0 };
 
-  let otMin = 0;
-  if ((t.overtime_minutes || 0) > 0) {
-    otMin = Math.min(rawNetMin, t.overtime_minutes || 0);
-  } else {
-    const attendance = workspace.attendance ?? [];
-    const overtimeRecords = workspace.overtimeRecords ?? [];
-    const { effectiveMinutes } = getEffectiveApprovedOvertimeMinutes(
-      t.employee_id,
-      t.transfer_date,
-      attendance,
-      overtimeRecords,
-    );
-    otMin = Math.min(rawNetMin, effectiveMinutes);
-  }
-
-  const regMin = Math.max(0, rawNetMin - otMin);
+  const { effectiveMinutes } = getEffectiveApprovedOvertimeMinutes(
+    t.employee_id,
+    t.transfer_date,
+    workspace.attendance ?? [],
+    workspace.overtimeRecords ?? [],
+  );
+  const { otMinutes: otMin, regularMinutes: regMin } = splitTransferMinutes(rawNetMin, t.overtime_minutes || 0, effectiveMinutes);
   return {
     regHours: regMin / 60,
     otHours: otMin / 60,
