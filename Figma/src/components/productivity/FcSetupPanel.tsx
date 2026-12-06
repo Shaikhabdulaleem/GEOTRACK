@@ -470,12 +470,12 @@ export default function FcSetupPanel({ organizationId, workspace, refresh }: FcS
             onClick={() => void initializeAll()}
             className="px-3 py-1.5 rounded-lg text-xs font-semibold disabled:opacity-40"
             style={{
-              background: workspace.employees.some(emp => !employeeSettings.some(s => s.employee_id === emp.id)) ? '#2563eb' : '#122338',
+              background: workspace.employees.some(emp => emp.employment_status === 'active' && !employeeSettings.some(s => s.employee_id === emp.id)) ? '#2563eb' : '#122338',
               color: '#fff',
               border: '1px solid #1e3a5a',
             }}
           >
-            {workspace.employees.some(emp => !employeeSettings.some(s => s.employee_id === emp.id))
+            {workspace.employees.some(emp => emp.employment_status === 'active' && !employeeSettings.some(s => s.employee_id === emp.id))
               ? 'Re-run initialization (sync new employees)'
               : 'Sync FC defaults'}
           </button>
@@ -490,7 +490,7 @@ export default function FcSetupPanel({ organizationId, workspace, refresh }: FcS
               </tr>
             </thead>
             <tbody>
-              {workspace.employees.map(employee => {
+              {workspace.employees.filter(emp => emp.employment_status === 'active').map(employee => {
                 const setting = employeeSettings.find(s => s.employee_id === employee.id);
                 const defaultRate = setting?.employment_source === '3pl'
                   ? (settings?.overtime_hourly_cost_3pl || 0)
