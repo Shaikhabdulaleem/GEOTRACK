@@ -672,17 +672,16 @@ export function buildMailroomOperationalModel(
     return workedMinutes > 0 ? workedMinutes / 60 : scheduledHours;
   };
 
-  const getAttributedOvertimeHours = (employeeId: string, workDate: string): number =>
-    laborAllocationsFor(workDate).reduce((total, { laborDate, share }) => {
-      // Only approved OT counts; "Keep for OT" on an off-day is not an approval.
-      const { effectiveMinutes } = getEffectiveApprovedOvertimeMinutes(
-        employeeId,
-        laborDate,
-        workspace.attendance,
-        workspace.overtimeRecords ?? [],
-      );
-      return total + (effectiveMinutes / 60) * share;
-    }, 0);
+  const getAttributedOvertimeHours = (employeeId: string, workDate: string): number => {
+    // Only approved OT on the given date counts toward OT Done (Approved).
+    const { effectiveMinutes } = getEffectiveApprovedOvertimeMinutes(
+      employeeId,
+      workDate,
+      workspace.attendance,
+      workspace.overtimeRecords ?? [],
+    );
+    return effectiveMinutes / 60;
+  };
 
   const getTransferSplit = (transfer: EmployeeTransferItem, rawNetMin: number) => {
     const { effectiveMinutes } = getEffectiveApprovedOvertimeMinutes(
@@ -894,7 +893,7 @@ export function buildMailroomOperationalModel(
     workspace.employees.forEach(employee => {
       const setting = settingFor(employee);
       if (setting.labor_class !== 'dlp') return;
-      if (!laborAllocations.some(item => isEmployeeActiveOnDate(employee, item.laborDate))) return;
+      if (!isEmployeeActiveOnDate(employee, date)) return;
       const hours = getAttributedOvertimeHours(employee.id, date);
 
       if (hours > 0) {
@@ -1083,7 +1082,7 @@ export function buildMailroomOperationalModel(
     workspace.employees.forEach(employee => {
       const setting = settingFor(employee);
       if (setting.labor_class !== 'dlp') return;
-      if (!laborAllocationsFor(day.date).some(item => isEmployeeActiveOnDate(employee, item.laborDate))) return;
+      if (!isEmployeeActiveOnDate(employee, day.date)) return;
       const hours = getAttributedOvertimeHours(employee.id, day.date);
 
       if (hours > 0) {
