@@ -1962,7 +1962,8 @@ function SetupPanel({ workspace, refresh }: { workspace: MailroomWorkspace; refr
 
   const selectedClient = workspace.clients.find(client => client.id === selectedClientId) ?? workspace.clients[0] ?? null;
   const clientMappingActivities = workspace.activities.filter(activity => activity.volume_source === 'client_mapping');
-  const hasUnclassifiedEmployees = workspace.employees.some(
+  const activeEmployees = workspace.employees.filter(employee => employee.employment_status === 'active');
+  const hasUnclassifiedEmployees = activeEmployees.some(
     employee => !workspace.employeeSettings.some(item => item.employee_id === employee.id),
   );
   const hasActiveJntPartner = workspace.dspPartners.some(
@@ -2429,27 +2430,37 @@ function SetupPanel({ workspace, refresh }: { workspace: MailroomWorkspace; refr
             </tr>
           </thead>
           <tbody>
-            {workspace.employees.map(employee => {
+            {activeEmployees.length === 0 ? (
+              <tr className="border-t" style={{ borderColor: '#1e3a5a' }}>
+                <td colSpan={6} className="px-3 py-4 text-center" style={{ color: '#64748b' }}>
+                  No active Mailroom employees found.
+                </td>
+              </tr>
+            ) : activeEmployees.map(employee => {
               const setting = workspace.employeeSettings.find(item => item.employee_id === employee.id);
-              if (!setting) {
-                return (
-                  <tr key={employee.id} className="border-t" style={{ borderColor: '#1e3a5a' }}>
-                    <td className="px-3 py-2 text-white">{employee.full_name}</td>
-                    <td colSpan={5} className="px-3 py-2" style={{ color: '#f59e0b' }}>
-                      Click &ldquo;Re-run initialization&rdquo; above to classify this employee.
-                    </td>
-                  </tr>
-                );
-              }
-              const defaultRate = setting.employment_source === '3pl'
+              const directDefault = /labou?r|worker|operation assistant/i.test(employee.job_title ?? '');
+              const laborClass = setting?.labor_class ?? (directDefault ? 'dlp' : 'non_dlp');
+              const employmentSource = setting?.employment_source ?? (/^3PL/i.test(employee.employee_code ?? '') ? '3pl' : 'own');
+              const overtimeEligible = setting?.overtime_eligible ?? directDefault;
+              const draftKey = setting?.id ?? employee.id;
+              const defaultRate = employmentSource === '3pl'
                 ? (workspace.settings.overtime_hourly_cost_3pl || workspace.settings.overtime_hourly_cost)
                 : (workspace.settings.overtime_hourly_cost_own || workspace.settings.overtime_hourly_cost);
               const update = async (changes: Record<string, unknown>) => runSetupChange(async () => {
-                if ('overtime_hourly_cost' in changes && typeof window !== 'undefined') {
-                  localStorage.setItem(`mailroom_emp_ot_${setting.id}`, String(changes.overtime_hourly_cost ?? ''));
-                  setting.overtime_hourly_cost = changes.overtime_hourly_cost as number | null;
+                if (setting) {
+                  if ('overtime_hourly_cost' in changes && typeof window !== 'undefined') {
+                    localStorage.setItem(`mailroom_emp_ot_${setting.id}`, String(changes.overtime_hourly_cost ?? ''));
+                    setting.overtime_hourly_cost = changes.overtime_hourly_cost as number | null;
+                  }
+                  await productivityService.updateMailroomEmployee(setting.id, changes);
+                } else {
+                  await productivityService.upsertMailroomEmployeeSetting(
+                    workspace.settings.organization_id,
+                    workspace.settings.branch_id,
+                    employee,
+                    changes,
+                  );
                 }
-                await productivityService.updateMailroomEmployee(setting.id, changes);
                 await refresh();
               }, `Unable to update ${employee.full_name}'s labor classification.`);
               return (
@@ -2460,19 +2471,19 @@ function SetupPanel({ workspace, refresh }: { workspace: MailroomWorkspace; refr
                   </td>
                   <td className="px-3 py-2" style={{ color: '#94a3b8' }}>{employee.job_title ?? '—'}</td>
                   <td className="px-3 py-2">
-                    <select disabled={saving} value={setting.labor_class} onChange={e => void update({ labor_class: e.target.value })} style={fieldStyle} className="px-2 py-1 rounded disabled:opacity-40">
+                    <select disabled={saving} value={laborClass} onChange={e => void update({ labor_class: e.target.value })} style={fieldStyle} className="px-2 py-1 rounded disabled:opacity-40">
                       <option value="dlp">DLP</option>
                       <option value="non_dlp">Non-DLP</option>
                     </select>
                   </td>
                   <td className="px-3 py-2">
-                    <select disabled={saving} value={setting.employment_source} onChange={e => void update({ employment_source: e.target.value })} style={fieldStyle} className="px-2 py-1 rounded disabled:opacity-40">
+                    <select disabled={saving} value={employmentSource} onChange={e => void update({ employment_source: e.target.value })} style={fieldStyle} className="px-2 py-1 rounded disabled:opacity-40">
                       <option value="own">Own</option>
                       <option value="3pl">3PL</option>
                     </select>
                   </td>
                   <td className="px-3 py-2">
-                    <input disabled={saving} type="checkbox" checked={setting.overtime_eligible} onChange={e => void update({ overtime_eligible: e.target.checked })} />
+                    <input disabled={saving} type="checkbox" checked={overtimeEligible} onChange={e => void update({ overtime_eligible: e.target.checked })} />
                   </td>
                   <td className="px-3 py-2">
                     <input
@@ -2481,8 +2492,8 @@ function SetupPanel({ workspace, refresh }: { workspace: MailroomWorkspace; refr
                       min="0"
                       step="1"
                       placeholder={`Default (${defaultRate})`}
-                      value={empOtDrafts[setting.id] ?? ''}
-                      onChange={e => setEmpOtDrafts(current => ({ ...current, [setting.id]: e.target.value }))}
+                      value={empOtDrafts[draftKey] ?? ''}
+                      onChange={e => setEmpOtDrafts(current => ({ ...current, [draftKey]: e.target.value }))}
                       onBlur={e => void update({ overtime_hourly_cost: e.target.value.trim() === '' ? null : Math.max(0, Number(e.target.value) || 0) })}
                       style={fieldStyle}
                       className="w-28 px-2 py-1 rounded text-right font-mono disabled:opacity-40"

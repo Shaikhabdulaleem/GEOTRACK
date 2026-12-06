@@ -1768,6 +1768,54 @@ export const productivityService = {
     }
   },
 
+  async upsertMailroomEmployeeSetting(
+    organizationId: string,
+    branchId: string,
+    employee: Pick<EmployeeProfileRow, 'id' | 'job_title' | 'employee_code'>,
+    updates: Record<string, unknown>,
+  ) {
+    const client = getSupabaseClient();
+    const direct = /labou?r|worker|operation assistant/i.test(employee.job_title ?? '');
+    const payload = {
+      organization_id: organizationId,
+      branch_id: branchId,
+      employee_id: employee.id,
+      labor_class: direct ? 'dlp' : 'non_dlp',
+      employment_source: /^3PL/i.test(employee.employee_code ?? '') ? '3pl' : 'own',
+      overtime_eligible: direct,
+      ...updates,
+    };
+    try {
+      return await executeQuery(
+        client
+          .from('mailroom_employee_settings')
+          .upsert(payload as any, { onConflict: 'employee_id' })
+          .select('*')
+          .single(),
+        'Unable to save the labor classification.',
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('overtime_hourly_cost') || msg.includes('schema cache')) {
+        const stripped = { ...payload } as Record<string, unknown>;
+        delete stripped.overtime_hourly_cost;
+        const saved = await executeQuery(
+          client
+            .from('mailroom_employee_settings')
+            .upsert(stripped as any, { onConflict: 'employee_id' })
+            .select('*')
+            .single(),
+          'Unable to save the labor classification.',
+        );
+        if (typeof window !== 'undefined' && 'overtime_hourly_cost' in updates && saved && typeof saved === 'object' && 'id' in saved) {
+          localStorage.setItem(`mailroom_emp_ot_${(saved as { id: string }).id}`, String(updates.overtime_hourly_cost ?? ''));
+        }
+        return saved;
+      }
+      throw err;
+    }
+  },
+
   async updateMailroomClient(id: string, updates: TablesUpdate<'mailroom_clients'>) {
     return executeQuery(getSupabaseClient().from('mailroom_clients').update(updates).eq('id', id).select('*').single(), 'Unable to update the Mailroom client.');
   },
