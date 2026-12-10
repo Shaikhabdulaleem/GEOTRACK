@@ -57,6 +57,7 @@ object AppModule {
                 db.execSQL("ALTER TABLE cached_geofences ADD COLUMN requiredAccuracyMeters INTEGER NOT NULL DEFAULT 50")
             }
         }).addMigrations(DatabaseMigrations.MIGRATION_4_5)
+            .addMigrations(DatabaseMigrations.MIGRATION_5_6)
             .fallbackToDestructiveMigrationOnDowngrade()
             .build()
         
