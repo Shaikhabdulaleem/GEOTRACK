@@ -25,4 +25,28 @@ object DatabaseMigrations {
             )
         }
     }
+
+    // One-time recovery for events stranded by the missing prod
+    // sync_offline_attendance_event(…p_device_hash) overload: every offline
+    // replay 404'd, exhausted its retries, and was pinned to REQUIRES_REVIEW
+    // with failureClass 'retry_exhausted' — the exact and only signature of
+    // that bug. The server overload is now fixed, so requeue just those rows.
+    // 'retry_exhausted' is the complete signature; a null failureClass means a
+    // genuine server REVIEW_REQUIRED, so it is left untouched alongside
+    // review_required/permanent/reauthentication/legacy_sync_failed.
+    val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                UPDATE offline_attendance_events
+                SET syncStatus = 'RETRYABLE_FAILURE',
+                    retryCount = 0,
+                    nextAttemptAtEpochMillis = 0,
+                    lastError = NULL
+                WHERE syncStatus = 'REQUIRES_REVIEW'
+                  AND failureClass = 'retry_exhausted'
+                """.trimIndent(),
+            )
+        }
+    }
 }

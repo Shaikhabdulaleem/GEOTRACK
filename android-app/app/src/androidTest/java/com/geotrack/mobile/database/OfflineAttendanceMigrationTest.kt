@@ -59,6 +59,115 @@ class OfflineAttendanceMigrationTest {
         helper.close()
     }
 
+    @Test
+    fun version5RetryExhaustedEventsAreRequeuedButGenuineReviewsAreNot() {
+        createVersion5Database()
+
+        val helper = openVersion6Database()
+        val db = helper.writableDatabase
+
+        // The bug signature: 404'd offline replay, pinned to REQUIRES_REVIEW
+        // with failureClass 'retry_exhausted'. It must be requeued and cleared.
+        val stranded = event(db, "stranded-event")
+        assertEquals("RETRYABLE_FAILURE", stranded["syncStatus"])
+        assertEquals(0L, stranded["retryCount"])
+        assertEquals(0L, stranded["nextAttemptAtEpochMillis"])
+        assertNull(stranded["lastError"])
+        assertEquals("retry_exhausted", stranded["failureClass"])
+
+        // Genuine admin-review and other terminal states must be left alone.
+        assertEquals("REQUIRES_REVIEW", event(db, "review-null-event")["syncStatus"])
+        assertNull(event(db, "review-null-event")["failureClass"])
+        assertEquals("REQUIRES_REVIEW", event(db, "review-required-event")["syncStatus"])
+        assertEquals("REQUIRES_REVIEW", event(db, "legacy-event")["syncStatus"])
+        assertEquals("SYNCED", event(db, "synced-event")["syncStatus"])
+
+        // Only the stranded row becomes eligible for replay again.
+        val replayIds = readyForSync(db, nowEpochMillis = 10_000L, maxRetries = 8)
+        assertEquals(listOf("stranded-event"), replayIds)
+
+        helper.close()
+    }
+
+    private fun createVersion5Database() {
+        context.deleteDatabase(databaseName)
+        val helper = helper(object : SupportSQLiteOpenHelper.Callback(5) {
+            override fun onCreate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE offline_attendance_events (
+                        localEventId TEXT NOT NULL PRIMARY KEY,
+                        organizationId TEXT NOT NULL,
+                        employeeId TEXT NOT NULL,
+                        actionType TEXT NOT NULL,
+                        deviceTimestampEpochMillis INTEGER NOT NULL,
+                        originalEventTime TEXT NOT NULL,
+                        latitude REAL NOT NULL,
+                        longitude REAL NOT NULL,
+                        accuracyMeters REAL NOT NULL,
+                        isMockLocation INTEGER NOT NULL,
+                        geofenceValidation TEXT NOT NULL,
+                        syncStatus TEXT NOT NULL,
+                        retryCount INTEGER NOT NULL,
+                        lastError TEXT,
+                        serverEventId TEXT,
+                        updatedAtEpochMillis INTEGER NOT NULL,
+                        geofenceId TEXT,
+                        nextAttemptAtEpochMillis INTEGER NOT NULL DEFAULT 0,
+                        lastAttemptAtEpochMillis INTEGER,
+                        failureClass TEXT
+                    )
+                    """.trimIndent(),
+                )
+                insertV5(db, "stranded-event", 1_000, "REQUIRES_REVIEW", 8, "PGRST202", 5_000, "retry_exhausted")
+                insertV5(db, "review-null-event", 2_000, "REQUIRES_REVIEW", 1, "needs review", 5_000, null)
+                insertV5(db, "review-required-event", 3_000, "REQUIRES_REVIEW", 1, "needs review", 5_000, "review_required")
+                insertV5(db, "legacy-event", 4_000, "REQUIRES_REVIEW", 4, "legacy", 5_000, "legacy_sync_failed")
+                insertV5(db, "synced-event", 5_000, "SYNCED", 0, null, 5_000, null)
+            }
+
+            override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        })
+        helper.writableDatabase
+        helper.close()
+    }
+
+    private fun openVersion6Database(): SupportSQLiteOpenHelper = helper(
+        object : SupportSQLiteOpenHelper.Callback(6) {
+            override fun onCreate(db: SupportSQLiteDatabase) = error("Expected a version 5 database")
+
+            override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                assertEquals(5, oldVersion)
+                assertEquals(6, newVersion)
+                DatabaseMigrations.MIGRATION_5_6.migrate(db)
+            }
+        },
+    )
+
+    private fun insertV5(
+        db: SupportSQLiteDatabase,
+        id: String,
+        timestamp: Long,
+        status: String,
+        retryCount: Int,
+        error: String?,
+        nextAttemptAt: Long,
+        failureClass: String?,
+    ) {
+        db.execSQL(
+            """
+            INSERT INTO offline_attendance_events
+            (localEventId, organizationId, employeeId, actionType, deviceTimestampEpochMillis,
+             originalEventTime, latitude, longitude, accuracyMeters, isMockLocation,
+             geofenceValidation, syncStatus, retryCount, lastError, serverEventId,
+             updatedAtEpochMillis, geofenceId, nextAttemptAtEpochMillis, lastAttemptAtEpochMillis, failureClass)
+            VALUES (?, 'org-1', 'employee-1', 'check_in', ?, '2026-11-12T08:00:00Z', 24.7, 46.7, 8.0, 0,
+             'pending_server_validation', ?, ?, ?, NULL, 5100, 'geofence-1', ?, NULL, ?)
+            """.trimIndent(),
+            arrayOf(id, timestamp, status, retryCount, error, nextAttemptAt, failureClass),
+        )
+    }
+
     private fun createVersion4Database() {
         context.deleteDatabase(databaseName)
         val helper = helper(object : SupportSQLiteOpenHelper.Callback(4) {
