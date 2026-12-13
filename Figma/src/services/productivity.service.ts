@@ -708,13 +708,16 @@ export function buildMailroomOperationalModel(
     workspace.employees.forEach(employee => {
       const setting = settingFor(employee);
       if (setting.labor_class !== 'dlp') return;
-      let activeForWorkload = false;
+      if (isEmployeeActiveOnDate(employee, date)) {
+        activeDlpCount += 1;
+        if (setting.employment_source === '3pl') activeThreePlCount += 1;
+        else activeOwnCount += 1;
+      }
       let scheduledForWorkload = false;
       let employeeRegularHours = 0;
       let employeeOtCap = 0;
       laborAllocations.forEach(({ laborDate, share }) => {
         if (!isEmployeeActiveOnDate(employee, laborDate)) return;
-        activeForWorkload = true;
         const schedule = workspace.schedules[employee.id]?.find(row => row.work_date === laborDate);
         if (!schedule || schedule.state !== 'working') return;
         scheduledForWorkload = true;
@@ -726,11 +729,6 @@ export function buildMailroomOperationalModel(
         employeeRegularHours += actualRegularHours * share;
         employeeOtCap += (setting.max_overtime_hours_override ?? workspace.settings.max_overtime_hours_per_day) * share;
       });
-      if (activeForWorkload) {
-        activeDlpCount += 1;
-        if (setting.employment_source === '3pl') activeThreePlCount += 1;
-        else activeOwnCount += 1;
-      }
       if (!scheduledForWorkload) return;
       scheduledDlp += 1;
       regularCapacityHours += employeeRegularHours;
@@ -1114,10 +1112,9 @@ export function buildMailroomOperationalModel(
     const setting = settingFor(employee);
     if (setting.labor_class !== 'dlp') return;
 
-    // Check if active on at least 1 day in this period (e.g. active Nov 1-17, deactivated on Nov 18)
-    const wasActiveInPeriod = officialDays.some(day =>
-      laborAllocationsFor(day.date).some(item => isEmployeeActiveOnDate(employee, item.laborDate)),
-    );
+    // Check if active on at least 1 operational day in this period (e.g. active Nov 1-17, deactivated on Nov 18)
+    const periodCheckDates = officialDays.length > 0 ? officialDays.map(day => day.date) : dates;
+    const wasActiveInPeriod = periodCheckDates.some(d => isEmployeeActiveOnDate(employee, d));
     if (wasActiveInPeriod) {
       allPeriodActiveDlpIds.add(employee.id);
     }
