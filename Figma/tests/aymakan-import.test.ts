@@ -174,6 +174,19 @@ test('does not release backlog before a shipment receiving date', () => {
   assert.deepEqual([receivingDay?.received_units, receivingDay?.backlog_released_units], [1, 1]);
 });
 
+test('does not release backlog for shipments missing a receiving date', () => {
+  const snapshot = parseAymakanSnapshot({
+    source: 'aymakan-portal',
+    work_date: '2026-12-01',
+    shipments: [
+      { tracking_number: 'M-1', customer: 'Al Mawarid', status: 'Validated', receiving_date: null, validation_date: '2026-12-01' },
+    ],
+  });
+  const day = aggregateAymakanSnapshot(snapshot, clients, '2026-12-01', '2026-09-01').clients.find(row => row.client_code === 'AL_MAWARID');
+
+  assert.deepEqual([day?.received_units, day?.processed_units, day?.backlog_released_units, day?.batch_closed_units], [0, 1, 0, 0]);
+});
+
 test('counts received and processed independently from their portal dates', () => {
   const shipments = Array.from({ length: 433 }, (_, index) => ({
     tracking_number: `U-${index + 1}`,
