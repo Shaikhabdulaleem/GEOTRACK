@@ -413,7 +413,9 @@ export function aggregateAymakanSnapshot(
       ? (validationGated ? shipment.validation_date === selectedWorkDate : received)
       : !validationGated || !isWaitingValidation;
     const batchCloseDate = validationGated && shipment.receiving_date ? validationBatchCloseDate(shipment.receiving_date) : null;
-    const trackedBacklogCohort = !backlogTrackingStartDate || !shipment.receiving_date || shipment.receiving_date >= backlogTrackingStartDate;
+    const hasReceivingDate = Boolean(shipment.receiving_date);
+    const trackedBacklogCohort = (!selectedWorkDate || hasReceivingDate)
+      && (!backlogTrackingStartDate || (shipment.receiving_date ? shipment.receiving_date >= backlogTrackingStartDate : false));
     const backlogReleaseDate = validationGated
       ? (shipment.receiving_date && shipment.validation_date
           ? (shipment.receiving_date > shipment.validation_date ? shipment.receiving_date : shipment.validation_date)
