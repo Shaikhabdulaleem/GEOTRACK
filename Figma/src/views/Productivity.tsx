@@ -2815,10 +2815,11 @@ function MailroomProductivity() {
   const saveMonths = async (batches: Array<Parameters<typeof productivityService.saveMailroomMonth>[1]>) => {
     setSaving(true); setError(null); setNotice(null);
     try {
-      for (const batch of batches) await productivityService.saveMailroomMonth(organizationId, batch);
-      await productivityService.saveMailroomTurnaroundMetrics(organizationId, batches.flat());
+      const importedDays = batches.flat();
+      await productivityService.saveMailroomMonth(organizationId, importedDays);
+      await productivityService.saveMailroomTurnaroundMetrics(organizationId, importedDays);
       const savedDates = batches.reduce((sum, batch) => sum + batch.length, 0);
-      setNotice(`Imported Aymakan data saved and finalized for ${savedDates} dates across ${batches.length} monthly batches. Existing unrelated client, return, and DSP values were preserved.`);
+      setNotice(`Imported Aymakan data saved and finalized for ${savedDates} dates across ${batches.length} calendar months. Existing unrelated client, return, and DSP values were preserved.`);
       await load();
     } catch (e) { setError(e instanceof Error ? e.message : 'Unable to save the validation-client monthly import.'); throw e; }
     finally { setSaving(false); }

@@ -174,6 +174,19 @@ test('validation-client batches close using aggregate counts only', async () => 
   assert.doesNotMatch(migration, /tracking_number|address/i)
 })
 
+test('monthly Mailroom re-import validates backlog after the complete atomic replacement', async () => {
+  const migration = await read('../supabase/migrations/20261213091757_defer_mailroom_backlog_validation_for_month_import.sql')
+  assert.match(migration, /set_config\('geotrack\.defer_mailroom_backlog_validation', 'on', true\)/i)
+  assert.match(migration, /if not v_defer_backlog_validation then\s+perform private\.validate_mailroom_productivity_backlogs/i)
+  assert.match(migration, /set_config\('geotrack\.defer_mailroom_backlog_validation', 'off', true\)[\s\S]*perform private\.validate_mailroom_productivity_backlogs/i)
+  assert.match(migration, /security invoker[\s\S]*save_mailroom_productivity_month/i)
+  assert.match(migration, /revoke all on function private\.validate_mailroom_productivity_backlogs\(uuid\) from public, anon/i)
+  assert.match(migration, /jsonb_array_length\(p_days\) > 366/i)
+  const view = await readProductivityView()
+  assert.match(view, /saveMailroomMonth\(organizationId, importedDays\)/i)
+  assert.doesNotMatch(view, /for \(const batch of batches\) await productivityService\.saveMailroomMonth/i)
+})
+
 test('turnaround, returns, daily dashboard, and overtime cost remain aggregate-only', async () => {
   const [view, importer, service, migration] = await Promise.all([
     readProductivityView(),
