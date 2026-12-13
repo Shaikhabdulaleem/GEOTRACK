@@ -233,7 +233,7 @@ begin
     (p_organization_id, v_branch_id, 'NEOLEAP', 'Neoleap', 'validation_gated', 20),
     (p_organization_id, v_branch_id, 'URPAY', 'Urpay', 'validation_gated', 30),
     (p_organization_id, v_branch_id, 'AL_MAWARID', 'Al Mawarid', 'validation_gated', 40),
-    (p_organization_id, v_branch_id, 'ELM', 'ELM', 'validation_gated', 50)
+    (p_organization_id, v_branch_id, 'ELM', 'ELM', 'immediate', 50)
   on conflict (organization_id, code) do nothing;
 
   insert into public.mailroom_activities (organization_id, branch_id, code, name, units_per_labor_hour, sort_order)

@@ -1274,6 +1274,15 @@ function DailyEntry({ workspace, today, workDate, setWorkDate, saving, onSave, o
       const groupSnapshot = { ...snapshot, shipments: snapshot.shipments.filter(shipment => getAymakanImportGroup(shipment.customer, activeClients) === group) };
       const result = aggregateAymakanSnapshot(groupSnapshot, activeClients, workDate);
       const scopedResult = { ...result, clients: result.clients.filter(client => groupClientIds.has(client.client_id)) };
+      // Clients actually present in the uploaded file. A receiving import rebuilds
+      // every immediate client per date, so without this a Barq-only export would
+      // zero out ELM/ELM Express (and vice versa). Only touch clients in the file;
+      // preserve everyone else's existing values.
+      const fileClientIds = new Set(
+        aggregateAymakanSnapshot(groupSnapshot, activeClients).clients
+          .filter(client => client.received_units + client.processed_units + client.batch_closed_units + client.backlog_released_units + client.return_units > 0)
+          .map(client => client.client_id),
+      );
       let stagedDays: MailroomDailyInput[] = [];
       if (group === 'validation') {
         const observedDates = groupSnapshot.shipments
@@ -1379,7 +1388,7 @@ function DailyEntry({ workspace, today, workDate, setWorkDate, saving, onSave, o
             const pendingValidationDay = pendingImportDays.validation?.find(item => item.workDate === date);
             const pendingValidationClient = pendingValidationDay?.clients.find(item => item.client_id === client.id);
             const existing = importWorkspace.shipments.find(item => item.client_id === client.id && item.work_date === date);
-            return imported
+            return imported && fileClientIds.has(client.id)
               ? {
                   client_id: client.id,
                   received_units: imported.received_units,
@@ -1434,6 +1443,7 @@ function DailyEntry({ workspace, today, workDate, setWorkDate, saving, onSave, o
       setClientValues(current => {
         const next = { ...current };
         scopedResult.clients.forEach(client => {
+          if (!fileClientIds.has(client.client_id)) return;
           const previous = current[client.client_id];
           next[client.client_id] = {
             client_id: client.client_id,
@@ -1448,8 +1458,8 @@ function DailyEntry({ workspace, today, workDate, setWorkDate, saving, onSave, o
       });
       setDspValues(current => {
         const next = { ...current };
-        scopedResult.clients.forEach(client => activePartners.forEach(partner => { next[dspCellKey(client.client_id, partner.id)] = 0; }));
-        if (jntPartner) scopedResult.clients.forEach(client => { next[dspCellKey(client.client_id, jntPartner.id)] = client.jnt_units; });
+        scopedResult.clients.filter(client => fileClientIds.has(client.client_id)).forEach(client => activePartners.forEach(partner => { next[dspCellKey(client.client_id, partner.id)] = 0; }));
+        if (jntPartner) scopedResult.clients.filter(client => fileClientIds.has(client.client_id)).forEach(client => { next[dspCellKey(client.client_id, jntPartner.id)] = client.jnt_units; });
         return next;
       });
       const groupLabel = group === 'receiving' ? 'Barq/ELM receiving-date' : 'Urpay/Neoleap/Al Mawarid monthly validation';
