@@ -16,6 +16,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Shuffle,
   Sun,
   Trash2,
   User,
@@ -28,8 +29,9 @@ import { todayInTimezone } from '../lib/dates';
 import { isSupabaseConfigured } from '../lib/supabase';
 import {
   shiftService,
+  buildShuffleRoster,
   formatTime12,
-  getMondayOfWeek,
+  getWeekStart,
   getWeekDates,
   toISODate,
   detectCrossesMidnight,
@@ -696,7 +698,7 @@ export default function ShiftScheduler() {
 
   // ── View state ──────────────────────────────
   const [view, setView] = useState<ViewMode>('weekly');
-  const [weekStart, setWeekStart] = useState<Date>(() => getMondayOfWeek(new Date()));
+  const [weekStart, setWeekStart] = useState<Date>(() => getWeekStart(new Date()));
   const [rightPanel, setRightPanel] = useState<RightPanel>(null);
   const [departmentId, setDepartmentId] = useState('');
   const [showAllInactive, setShowAllInactive] = useState(false);
@@ -733,6 +735,10 @@ export default function ShiftScheduler() {
     offRecord: OffDayCompensationRecord;
     employeeName: string;
   } | null>(null);
+  const [showShuffleModal, setShowShuffleModal] = useState(false);
+  const [shuffling, setShuffling] = useState(false);
+  const [shuffleError, setShuffleError] = useState('');
+  const [selectedShuffleIds, setSelectedShuffleIds] = useState<Set<string>>(new Set());
 
   // Mock state (no Supabase)
   const [mockAssignments, setMockAssignments] = useState<MockAssignments>(scheduleData.assignments as MockAssignments);
@@ -1015,7 +1021,7 @@ export default function ShiftScheduler() {
   // ── Navigation ──────────────────────────────
   const prevWeek = () => setWeekStart(d => { const n = new Date(d); n.setDate(n.getDate() - 7); return n; });
   const nextWeek = () => setWeekStart(d => { const n = new Date(d); n.setDate(n.getDate() + 7); return n; });
-  const goToday = () => setWeekStart(getMondayOfWeek(new Date()));
+  const goToday = () => setWeekStart(getWeekStart(new Date()));
 
   // ── Monthly view helpers ─────────────────────
   const viewYear = weekStart.getFullYear();
@@ -1159,6 +1165,137 @@ export default function ShiftScheduler() {
       : summaries.find(s => s.shift.crosses_midnight)?.employeeCount ?? 0
     : visibleMockAssignments.flatMap(([, days]) => days).filter(value => value === 'Night').length;
 
+  // ── Shuffle (random, conflict-free Morning/Night roster) ──
+  const morningShift = useMemo(() => shifts.find(s => !s.crosses_midnight) ?? null, [shifts]);
+  const nightShift = useMemo(() => shifts.find(s => s.crosses_midnight) ?? null, [shifts]);
+  // Candidate pool: respects the header department filter and only employees active this week.
+  // (`employees` is already limited to a manager's departments by loadData.)
+  const shuffleCandidates = useMemo(
+    () =>
+      employees.filter(
+        emp =>
+          (!departmentId || emp.department_id === departmentId) &&
+          isEmployeeActiveInRange(emp, fromDate, toDate),
+      ),
+    [employees, departmentId, fromDate, toDate],
+  );
+  const canShuffle = supabaseReady && !!morningShift && !!nightShift && shuffleCandidates.length > 0;
+
+  const openShuffleModal = () => {
+    setShuffleError('');
+    setSelectedShuffleIds(new Set(shuffleCandidates.map(e => e.id))); // default: all ticked
+    setShowShuffleModal(true);
+  };
+  const toggleShuffleId = (id: string) =>
+    setSelectedShuffleIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  const runShuffle = async () => {
+    if (!morningShift || !nightShift) return;
+    const targets = shuffleCandidates.filter(e => selectedShuffleIds.has(e.id));
+    if (targets.length === 0) return;
+    setShuffling(true);
+    setShuffleError('');
+    try {
+      const addDays = (iso: string, delta: number) => {
+        const d = new Date(iso + 'T00:00:00');
+        d.setDate(d.getDate() + delta);
+        return toISODate(d);
+      };
+      const ids = new Set(targets.map(e => e.id));
+      // Previous week (Sun..Sat); its last day = the day right before this week (the boundary).
+      const prevFrom = addDays(fromDate, -7);
+      const boundaryDate = addDays(fromDate, -1);
+      const prevWeek = await shiftService.listAssignments({
+        organization_id: organizationId,
+        from_date: prevFrom,
+        to_date: boundaryDate,
+      });
+
+      // Each employee's most-recent shift class = previous week if it has one, else the
+      // currently-displayed week. We rotate OFF that: Night→Day, Day→Night.
+      const nightDays: Record<string, number> = {};
+      const dayDays: Record<string, number> = {};
+      const tally = (empId: string, shiftId: string | null) => {
+        const crosses = getShift(shiftId)?.crosses_midnight;
+        if (crosses === true) nightDays[empId] = (nightDays[empId] ?? 0) + 1;
+        else if (crosses === false) dayDays[empId] = (dayDays[empId] ?? 0) + 1;
+      };
+      for (const a of prevWeek) if (ids.has(a.employee_id) && a.status === 'scheduled') tally(a.employee_id, a.shift_id);
+      // Fall back to the displayed week only for employees with no prior-week schedule.
+      const seenInPrev = new Set([...Object.keys(nightDays), ...Object.keys(dayDays)]);
+      for (const a of assignments) {
+        if (ids.has(a.employee_id) && a.status === 'scheduled' && !seenInPrev.has(a.employee_id)) {
+          tally(a.employee_id, a.shift_id);
+        }
+      }
+
+      const priorNight = new Set<string>();
+      const priorDay = new Set<string>();
+      for (const id of ids) {
+        const n = nightDays[id] ?? 0;
+        const d = dayDays[id] ?? 0;
+        if (n === 0 && d === 0) continue; // unknown → random split in the helper
+        if (n >= d) priorNight.add(id);
+        else priorDay.add(id);
+      }
+
+      // Changeover rest: a Night→Day rotator who worked Night on the boundary day with no
+      // rest gap (this week's first day is a working day) gets an OFF on their first day.
+      const fromDow = new Date(fromDate + 'T00:00:00').getDay();
+      const changeoverRest = new Set<string>();
+      for (const a of prevWeek) {
+        if (!ids.has(a.employee_id) || a.status !== 'scheduled' || a.work_date !== boundaryDate) continue;
+        if (getShift(a.shift_id)?.crosses_midnight && !(weeklyOffs[a.employee_id] ?? []).includes(fromDow)) {
+          changeoverRest.add(a.employee_id);
+        }
+      }
+
+      const leaveKeys = new Set(
+        assignments
+          .filter(a => a.status === 'leave' || a.status === 'cancelled')
+          .map(a => `${a.employee_id}_${a.work_date}`),
+      );
+
+      const cells = buildShuffleRoster({
+        employeeIds: targets.map(e => e.id),
+        weekDates,
+        weeklyOffs,
+        leaveKeys,
+        morningShiftId: morningShift.id,
+        nightShiftId: nightShift.id,
+        priorNight,
+        priorDay,
+        changeoverRest,
+      });
+
+      await Promise.all(
+        cells.map(c =>
+          shiftService.assignShift({
+            organization_id: organizationId,
+            employee_id: c.employee_id,
+            shift_id: c.shift_id,
+            work_date: c.work_date,
+            status: c.status,
+            created_by: user?.id ?? null,
+            force: true,
+          }),
+        ),
+      );
+
+      setShowShuffleModal(false);
+      void loadData();
+    } catch (e: unknown) {
+      setShuffleError(e instanceof Error ? e.message : 'Failed to shuffle shifts.');
+    } finally {
+      setShuffling(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       {/* Header */}
@@ -1251,6 +1388,24 @@ export default function ShiftScheduler() {
           >
             {visibleConflicts.length > 0 && <AlertTriangle size={12} />}
             Conflicts {visibleConflicts.length > 0 ? `(${visibleConflicts.length})` : ''}
+          </button>
+
+          <button
+            onClick={openShuffleModal}
+            disabled={!canShuffle}
+            title={
+              !supabaseReady
+                ? 'Shuffle needs Supabase configured'
+                : !morningShift || !nightShift
+                ? 'Define a Morning and a Night shift template first'
+                : shuffleCandidates.length === 0
+                ? 'No active employees this week'
+                : 'Randomly roster employees onto Morning/Night for this week'
+            }
+            className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-opacity"
+            style={{ background: '#7c3aed', color: '#fff', opacity: canShuffle ? 1 : 0.5, cursor: canShuffle ? 'pointer' : 'not-allowed' }}
+          >
+            <Shuffle size={14} /> Shuffle
           </button>
 
           <button
@@ -1914,6 +2069,108 @@ export default function ShiftScheduler() {
           onSave={handleSaveCompensation}
           onClose={() => setCompOffModal(null)}
         />
+      )}
+
+      {showShuffleModal && morningShift && nightShift && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(6,13,26,0.85)' }}>
+          <div className="w-full max-w-sm rounded-2xl overflow-hidden" style={{ background: '#0d1b2e', border: '1px solid #1e3a5a' }}>
+            <div className="flex items-center justify-between px-5 py-4" style={{ borderBottom: '1px solid #1e3a5a' }}>
+              <div className="flex items-center gap-2">
+                <Shuffle size={16} style={{ color: '#a78bfa' }} />
+                <div>
+                  <div className="text-sm font-semibold text-white">Shuffle Morning / Night</div>
+                  <div className="text-xs mt-0.5" style={{ color: '#4b6a8a' }}>{weekLabel}</div>
+                </div>
+              </div>
+              <button onClick={() => !shuffling && setShowShuffleModal(false)} aria-label="Close shuffle" style={{ color: '#4b6a8a' }}><X size={15} /></button>
+            </div>
+            <div className="p-5 space-y-4">
+              {shuffleError && <ErrorBanner message={shuffleError} />}
+              <div className="text-xs leading-relaxed" style={{ color: '#94a3b8' }}>
+                Rotates the ticked employees between{' '}
+                <span style={{ color: '#93c5fd' }}>{morningShift.name}</span> and{' '}
+                <span style={{ color: '#c4b5fd' }}>{nightShift.name}</span> for this week: whoever was on Night
+                last week flips to Day and vice-versa (anyone with no prior week is split evenly). Everyone keeps
+                their single weekly off; a Night→Day rotator stays on Night until that off, then starts Day
+                (so there's a rest gap and no extra day off).
+                <div className="mt-1" style={{ color: '#4b6a8a' }}>
+                  Scope: {departmentId ? (departments.find(d => d.id === departmentId)?.name ?? 'Selected department') : 'All Departments'}
+                </div>
+              </div>
+
+              {/* Candidate picker */}
+              <div className="rounded-xl overflow-hidden" style={{ border: '1px solid #1e3a5a' }}>
+                <div className="flex items-center justify-between px-3 py-2" style={{ background: '#122338' }}>
+                  <span className="text-xs font-semibold text-white">
+                    Employees ({selectedShuffleIds.size}/{shuffleCandidates.length})
+                  </span>
+                  <div className="flex gap-3 text-[11px]">
+                    <button
+                      onClick={() => setSelectedShuffleIds(new Set(shuffleCandidates.map(e => e.id)))}
+                      className="hover:underline"
+                      style={{ color: '#93c5fd' }}
+                    >
+                      Select all
+                    </button>
+                    <button
+                      onClick={() => setSelectedShuffleIds(new Set())}
+                      className="hover:underline"
+                      style={{ color: '#4b6a8a' }}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+                <div className="max-h-56 overflow-y-auto">
+                  {shuffleCandidates.map(emp => (
+                    <label
+                      key={emp.id}
+                      className="flex items-center gap-2.5 px-3 py-2 cursor-pointer transition-colors hover:bg-white/5"
+                      style={{ borderTop: '1px solid #16293f' }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectedShuffleIds.has(emp.id)}
+                        onChange={() => toggleShuffleId(emp.id)}
+                        className="rounded"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-white truncate">{emp.full_name}</div>
+                        <div className="text-[11px] truncate" style={{ color: '#4b6a8a' }}>
+                          {emp.job_title ?? 'Employee'}
+                        </div>
+                      </div>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl text-[11px] leading-relaxed" style={{ background: 'rgba(245,158,11,0.1)', border: '1px solid rgba(245,158,11,0.3)', color: '#fcd34d' }}>
+                Existing work/off cells for this week are overwritten for ticked employees. Approved <strong>leave</strong> is kept, and
+                anyone coming off a Night shift the day before stays on Night to protect their rest.
+              </div>
+              <div className="flex gap-2 pt-1">
+                <button
+                  onClick={() => setShowShuffleModal(false)}
+                  disabled={shuffling}
+                  className="flex-1 py-2 rounded-lg text-sm"
+                  style={{ background: '#122338', color: '#94a3b8', border: '1px solid #1e3a5a' }}
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={() => void runShuffle()}
+                  disabled={shuffling || selectedShuffleIds.size === 0}
+                  className="flex-1 py-2 rounded-lg text-sm font-semibold flex items-center justify-center gap-2"
+                  style={{ background: '#7c3aed', color: '#fff', opacity: (shuffling || selectedShuffleIds.size === 0) ? 0.6 : 1 }}
+                >
+                  {shuffling ? <RefreshCw size={13} className="animate-spin" /> : <Shuffle size={13} />}
+                  {shuffling ? 'Shuffling…' : `Shuffle ${selectedShuffleIds.size || ''}`.trim()}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

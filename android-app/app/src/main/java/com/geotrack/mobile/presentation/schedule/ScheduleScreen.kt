@@ -2,6 +2,8 @@ package com.geotrack.mobile.presentation.schedule
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -91,6 +94,10 @@ fun ScheduleScreen(
                     StatBox(Modifier.weight(1f), "${uiState.monthlyOffDays}", "Off days", uiState.currentMonth)
                 }
             }
+
+            // Month calendar grid
+            item { Text("Month calendar", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 4.dp)) }
+            item { MonthCalendarGrid(uiState.monthSchedules) }
 
             // Upcoming shifts
             val upcoming = uiState.monthSchedules.filter {
@@ -249,6 +256,91 @@ private fun DateTile(daily: DailySchedule, highlighted: Boolean) {
 
 // OFF/UNASSIGNED are neutral (grey); WORKING is teal; LEAVE/HOLIDAY/CANCELLED
 // are amber warnings. Red is reserved for serious errors elsewhere.
+private val DayShiftColor = Color(0xFF2563EB)
+private val NightShiftColor = Color(0xFF8B5CF6)
+
+@Composable
+private fun MonthCalendarGrid(days: List<DailySchedule>) {
+    val weeks = buildCalendarWeeks(days)
+    if (weeks.isEmpty()) return
+    val today = LocalDate.now()
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("S", "M", "T", "W", "T", "F", "S").forEach { label ->
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            weeks.forEach { week ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    week.forEach { day ->
+                        if (day == null) {
+                            Spacer(Modifier.weight(1f).aspectRatio(1f))
+                        } else {
+                            CalendarCell(day, isToday = day.date == today, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                LegendDot(DayShiftColor, "Day")
+                LegendDot(NightShiftColor, "Night")
+                LegendDot(stateColor(TodayScheduleState.OFF_DAY), "Off")
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalendarCell(daily: DailySchedule, isToday: Boolean, modifier: Modifier) {
+    val working = daily.state == TodayScheduleState.WORKING_DAY
+    val accent = when {
+        isNightShift(daily) -> NightShiftColor
+        working -> DayShiftColor
+        else -> stateColor(daily.state)
+    }
+    Box(
+        modifier
+            .aspectRatio(1f)
+            .clip(MaterialTheme.shapes.small)
+            .background(
+                if (working) accent.copy(alpha = 0.18f)
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+            )
+            .then(if (isToday) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.small) else Modifier)
+            .padding(2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                "${daily.date.dayOfMonth}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Box(Modifier.size(6.dp).clip(CircleShape).background(accent))
+        }
+    }
+}
+
+@Composable
+private fun LegendDot(color: Color, label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 @Composable
 private fun stateColor(state: TodayScheduleState): Color = when (state) {
     TodayScheduleState.WORKING_DAY -> MaterialTheme.colorScheme.primary
