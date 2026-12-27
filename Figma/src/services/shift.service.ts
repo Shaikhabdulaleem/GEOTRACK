@@ -120,15 +120,18 @@ export function getWeekDates(weekStart: Date): string[] {
   });
 }
 
-/** Return the Monday of the week containing the given date. */
-export function getMondayOfWeek(date: Date): Date {
+/** Return the Sunday that starts the week containing the given date (Sun→Sat week). */
+export function getWeekStart(date: Date): Date {
   const d = new Date(date);
-  const day = d.getDay(); // 0=Sun
-  const diff = day === 0 ? -6 : 1 - day; // shift to Monday
-  d.setDate(d.getDate() + diff);
+  d.setDate(d.getDate() - d.getDay()); // getDay(): Sunday=0 → snap back to Sunday
   d.setHours(0, 0, 0, 0);
   return d;
 }
+
+// Pure roster logic lives in lib/shift-roster; re-exported so callers can import it
+// from the service alongside the rest of the shift API.
+export { buildShuffleRoster } from '../lib/shift-roster';
+export type { ShuffleCell } from '../lib/shift-roster';
 
 // ─────────────────────────────────────────────
 // Service

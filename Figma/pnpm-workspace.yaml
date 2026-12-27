@@ -1,2 +1,3 @@
 overrides:
   unzipper@<0.12.5: ">=0.12.5"
+  es-toolkit@<1.53.1: ">=1.53.1"
