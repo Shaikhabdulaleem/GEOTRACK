@@ -32,6 +32,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.geotrack.mobile.core.designsystem.GeoBrandMark
 import com.geotrack.mobile.domain.model.TodayScheduleState
 import com.geotrack.mobile.location.AutoAttendanceScheduler
+import com.geotrack.mobile.location.OfflineAttendanceSyncScheduler
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
@@ -56,6 +57,9 @@ fun DashboardScreen(
         // foreground. This covers a missed alarm/geofence transition without
         // requiring them to press CHECK IN manually.
         AutoAttendanceScheduler.enqueue(context)
+        // Replay any offline events stranded by the (now-fixed) missing-RPC bug
+        // and re-arm the periodic sync in case logout had cancelled it.
+        OfflineAttendanceSyncScheduler.enqueue(context)
         if (firstResume) firstResume = false else viewModel.refresh()
     }
 
